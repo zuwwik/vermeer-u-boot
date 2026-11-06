@@ -5,6 +5,8 @@
 #
 # Normal rules (sorted alphabetically)
 #
+/dist-vermeer/
+/output-vermeer/
 .*
 !.checkpatch.conf
 *.a

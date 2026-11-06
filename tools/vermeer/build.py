@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0+
+"""Build and package Vermeer U-Boot for the stock Android boot chain."""
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+PAGE = 4096
+LINUX_ARGS = ("earlycon clk_ignore_unused pd_ignore_unused console=ttyGS0 "
+              "console=tty0 root={root} rootwait rw bootconfig")
+
+
+def run(command, **kwargs):
+    subprocess.run([str(c) for c in command], check=True, **kwargs)
+
+
+def align(value):
+    return (value + PAGE - 1) // PAGE * PAGE
+
+
+def check_arm64(data):
+    if len(data) < 64 or data[56:60] != b"ARM\x64":
+        raise ValueError("Missing ARM64 Image header")
+    offset, size, flags = struct.unpack_from("<QQQ", data, 8)
+    if offset != 0 or size < len(data) or not flags & 8:
+        raise ValueError(f"Unexpected ARM64 header: {offset=:#x} {size=:#x} {flags=:#x}")
+
+
+def check_boot(path, payload):
+    data = path.read_bytes()
+    if data[:8] != b"ANDROID!":
+        raise ValueError(f"{path}: missing boot magic")
+    kernel, ramdisk, _, header = struct.unpack_from("<4I", data, 8)
+    if struct.unpack_from("<I", data, 40)[0] != 4 or header != 1584:
+        raise ValueError(f"{path}: requires a real Android v4 mkbootimg")
+    if ramdisk or struct.unpack_from("<I", data, 1580)[0]:
+        raise ValueError(f"{path}: unexpected ramdisk or boot signature")
+    if kernel != len(payload) or data[PAGE:PAGE + kernel] != payload:
+        raise ValueError(f"{path}: kernel payload mismatch")
+    if len(data) != PAGE + align(kernel):
+        raise ValueError(f"{path}: bad page alignment")
+
+
+def check_vendor(path, dtb):
+    data = path.read_bytes()
+    if data[:8] != b"VNDRBOOT":
+        raise ValueError(f"{path}: missing vendor boot magic")
+    if struct.unpack_from("<II", data, 8) != (4, PAGE):
+        raise ValueError(f"{path}: wrong vendor boot version/page size")
+    if struct.unpack_from("<I", data, 24)[0]:
+        raise ValueError(f"{path}: unexpected vendor ramdisk")
+    if struct.unpack_from("<II", data, 2096) != (2128, len(dtb)):
+        raise ValueError(f"{path}: requires a real Android v4 mkbootimg")
+    if data[PAGE:PAGE + len(dtb)] != dtb:
+        raise ValueError(f"{path}: DTB payload mismatch")
+    table_size, entries, _, bootconfig = struct.unpack_from("<4I", data, 2112)
+    if table_size or entries or bootconfig:
+        raise ValueError(f"{path}: unexpected vendor ramdisk table/bootconfig")
+    if len(data) != PAGE + align(len(dtb)):
+        raise ValueError(f"{path}: bad DTB alignment")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "output-vermeer")
+    parser.add_argument("--dist", type=Path, default=ROOT / "dist-vermeer")
+    parser.add_argument("--mkbootimg", type=Path, required=True,
+                        help="AOSP system/tools/mkbootimg/mkbootimg.py")
+    parser.add_argument("--cross-compile", default="aarch64-linux-gnu-")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--kernel", type=Path, help="Working Linux Image.gz")
+    parser.add_argument("--linux-dtb", type=Path, help="Full Linux Vermeer DTB")
+    parser.add_argument("--root-device", default="/dev/sda30")
+    args = parser.parse_args()
+    if bool(args.kernel) != bool(args.linux_dtb):
+        parser.error("--kernel and --linux-dtb must be supplied together")
+    output, dist = args.output.resolve(), args.dist.resolve()
+    if dist.exists() and any(dist.iterdir()):
+        parser.error("--dist must be empty; preserve previous builds separately")
+    mkbootimg = args.mkbootimg.resolve(strict=True)
+    packer = ([sys.executable, str(mkbootimg)] if mkbootimg.suffix == ".py"
+              else [str(mkbootimg)])
+    make = ["make", "-C", ROOT, f"O={output}",
+            f"CROSS_COMPILE={args.cross_compile}"]
+    run(make + ["xiaomi_vermeer_defconfig"])
+    run(make + [f"-j{args.jobs}"])
+    dist.mkdir(parents=True, exist_ok=True)
+
+    for name in ("u-boot.bin", "u-boot-nodtb.bin"):
+        data = (output / name).read_bytes()
+        check_arm64(data)
+        (dist / name).write_bytes(data)
+        (dist / (name + ".gz")).write_bytes(gzip.compress(data, mtime=0))
+    dtb = output / "u-boot.dtb"
+    shutil.copyfile(dtb, dist / "sm8550-xiaomi-vermeer-uboot.dtb")
+
+    def boot_image(kernel, destination, command_line):
+        run(packer + ["--header_version", "4", "--pagesize", str(PAGE),
+                      "--os_version", "12.0.0", "--os_patch_level", "2026-03-01",
+                      "--kernel", kernel, "--cmdline", command_line,
+                      "--output", destination])
+        check_boot(destination, Path(kernel).read_bytes())
+
+    def vendor_image(tree, destination):
+        run(packer + ["--header_version", "4", "--pagesize", str(PAGE),
+                      "--dtb", tree, "--vendor_boot", destination])
+        check_vendor(destination, Path(tree).read_bytes())
+
+    # The self-contained image can be tried without replacing vendor_boot.
+    boot_image(dist / "u-boot.bin.gz", dist / "boot.img", "console=tty0")
+    boot_image(dist / "u-boot-nodtb.bin.gz", dist / "boot-external-dtb.img",
+               "console=tty0")
+    vendor_image(dtb, dist / "vendor_boot.img")
+
+    if args.kernel:
+        kernel = args.kernel.resolve(strict=True)
+        linux_dtb = args.linux_dtb.resolve(strict=True)
+        check_arm64(gzip.decompress(kernel.read_bytes()))
+        # Keep the full Linux DT separate from the U-Boot control DT.
+        boot = dist / "linux-rootfs/boot"
+        (boot / "extlinux").mkdir(parents=True)
+        (boot / "dtbs/qcom").mkdir(parents=True)
+        shutil.copyfile(kernel, boot / "Image.gz")
+        shutil.copyfile(linux_dtb, boot / "dtbs/qcom/sm8550-xiaomi-vermeer.dtb")
+        cmdline = LINUX_ARGS.format(root=args.root_device)
+        (boot / "extlinux/extlinux.conf").write_text(
+            "DEFAULT linux\nTIMEOUT 30\n\nLABEL linux\n"
+            "  MENU LABEL Vermeer Linux\n"
+            "  LINUX /boot/Image.gz\n"
+            "  FDT /boot/dtbs/qcom/sm8550-xiaomi-vermeer.dtb\n"
+            f"  APPEND {cmdline}\n")
+        restore = dist / "restore-linux"
+        restore.mkdir()
+        boot_image(kernel, restore / "boot.img",
+                   f"console=ttyGS0 console=tty0 root={args.root_device} rootwait rw bootconfig")
+        vendor_image(linux_dtb, restore / "vendor_boot.img")
+
+    def capture(command):
+        return subprocess.check_output(command, cwd=ROOT, text=True).strip()
+
+    manifest = {
+        "board": "xiaomi,vermeer", "soc": "qcom,sm8550",
+        "source_commit": capture(["git", "rev-parse", "HEAD"]),
+        "source_dirty": bool(capture(["git", "status", "--porcelain"])),
+        "compiler": capture([args.cross_compile + "gcc", "-dumpfullversion"]),
+        "mkbootimg_sha256": hashlib.sha256(mkbootimg.read_bytes()).hexdigest(),
+        "boot_header_version": 4, "page_size": PAGE,
+        "hardware_validated": False,
+    }
+    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    sums = []
+    for path in sorted(dist.rglob("*")):
+        if path.is_file():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            sums.append(f"{digest}  {path.relative_to(dist)}\n")
+    (dist / "SHA256SUMS").write_text("".join(sums))
+    print(f"Validated Android v4 images written to {dist}")
+
+
+if __name__ == "__main__":
+    main()

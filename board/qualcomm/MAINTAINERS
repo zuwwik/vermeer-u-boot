@@ -1,6 +1,16 @@
 # This MAINTAINERS file is for folks with an interest in a particular platform
 # or board under ARM SNAPDRAGON
 
+XIAOMI REDMI K70 / POCO F6 PRO
+M:	zuwwik <zuwwiks@gmail.com>
+S:	Maintained
+F:	board/qualcomm/vermeer.env
+F:	configs/xiaomi_vermeer_defconfig
+F:	doc/board/qualcomm/vermeer.rst
+F:	drivers/phy/qcom/phy-qcom-pmic-eusb2-repeater.c
+F:	dts/upstream/src/arm64/qcom/sm8550-xiaomi-vermeer.dts
+F:	tools/vermeer/
+
 QUALCOMM DRAGONWING QCS615
 M:	Aswin Murugan <aswin.murugan@oss.qualcomm.com>
 S:	Maintained
