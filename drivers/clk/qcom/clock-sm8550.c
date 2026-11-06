@@ -67,12 +67,41 @@ static const struct freq_tbl ftbl_gcc_pcie_0_phy_rchng_clk_src[] = {
 	{ }
 };
 
+static const struct freq_tbl ftbl_gcc_ufs_phy_axi_clk_src[] = {
+	F(25000000, CFG_CLK_SRC_GPLL0_EVEN, 12, 0, 0),
+	F(75000000, CFG_CLK_SRC_GPLL0_EVEN, 4, 0, 0),
+	F(150000000, CFG_CLK_SRC_GPLL0, 4, 0, 0),
+	F(300000000, CFG_CLK_SRC_GPLL0, 2, 0, 0),
+	{ }
+};
+
+static const struct freq_tbl ftbl_gcc_ufs_phy_unipro_core_clk_src[] = {
+	F(75000000, CFG_CLK_SRC_GPLL0_EVEN, 4, 0, 0),
+	F(150000000, CFG_CLK_SRC_GPLL0, 4, 0, 0),
+	F(300000000, CFG_CLK_SRC_GPLL0, 2, 0, 0),
+	{ }
+};
+
 static ulong sm8550_set_rate(struct clk *clk, ulong rate)
 {
 	struct msm_clk_priv *priv = dev_get_priv(clk->dev);
 	const struct freq_tbl *freq;
 
 	switch (clk->id) {
+	case GCC_UFS_PHY_AXI_CLK:
+	case GCC_UFS_PHY_AXI_CLK_SRC:
+		freq = qcom_find_freq(ftbl_gcc_ufs_phy_axi_clk_src, rate);
+		clk_rcg_set_rate(priv->base, 0x77030, freq->pre_div, freq->src);
+		return freq->freq;
+	case GCC_UFS_PHY_UNIPRO_CORE_CLK:
+	case GCC_UFS_PHY_UNIPRO_CORE_CLK_SRC:
+		freq = qcom_find_freq(ftbl_gcc_ufs_phy_unipro_core_clk_src, rate);
+		clk_rcg_set_rate(priv->base, 0x77098, freq->pre_div, freq->src);
+		return freq->freq;
+	case GCC_UFS_PHY_PHY_AUX_CLK:
+	case GCC_UFS_PHY_PHY_AUX_CLK_SRC:
+		clk_rcg_set_rate(priv->base, 0x770b4, 1, CFG_CLK_SRC_CXO);
+		return TCXO_DIV2_RATE;
 	case GCC_QUPV3_WRAP1_S7_CLK: /* UART7 */
 		freq = qcom_find_freq(ftbl_gcc_qupv3_wrap1_s2_clk_src, rate);
 		clk_rcg_set_rate_mnd(priv->base, 0x18898,
