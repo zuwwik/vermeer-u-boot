@@ -13,6 +13,7 @@
 #include <generic-phy.h>
 #include <malloc.h>
 #include <reset.h>
+#include <power/regulator.h>
 
 #include <asm/io.h>
 #include <linux/bitops.h>
@@ -126,6 +127,9 @@ struct qcom_snps_eusb2_phy_priv {
 	void __iomem *base;
 	struct clk *ref_clk;
 	struct reset_ctl_bulk resets;
+	struct phy repeater;
+	struct udevice *vdd;
+	struct udevice *vdda12;
 };
 
 static void qcom_snps_eusb2_hsphy_write_mask(void __iomem *base, u32 offset,
@@ -290,24 +294,86 @@ static int qcom_snps_eusb2_usb_init(struct phy *phy)
 	return 0;
 }
 
+static int qcom_snps_eusb2_supply_enable(struct udevice *supply, bool enable)
+{
+	if (!supply)
+		return 0;
+
+	return regulator_set_enable_if_allowed(supply, enable);
+}
+
+static int qcom_snps_eusb2_phy_init(struct phy *phy)
+{
+	struct qcom_snps_eusb2_phy_priv *priv = dev_get_priv(phy->dev);
+	int ret;
+
+	ret = qcom_snps_eusb2_supply_enable(priv->vdd, true);
+	if (ret)
+		return ret;
+	ret = qcom_snps_eusb2_supply_enable(priv->vdda12, true);
+	if (ret)
+		goto disable_vdd;
+
+	ret = generic_phy_init(&priv->repeater);
+	if (!ret)
+		return 0;
+
+	qcom_snps_eusb2_supply_enable(priv->vdda12, false);
+disable_vdd:
+	qcom_snps_eusb2_supply_enable(priv->vdd, false);
+	return ret;
+}
+
+static int qcom_snps_eusb2_phy_exit(struct phy *phy)
+{
+	struct qcom_snps_eusb2_phy_priv *priv = dev_get_priv(phy->dev);
+	int ret, err;
+
+	ret = generic_phy_exit(&priv->repeater);
+	err = qcom_snps_eusb2_supply_enable(priv->vdda12, false);
+	if (!ret)
+		ret = err;
+	err = qcom_snps_eusb2_supply_enable(priv->vdd, false);
+	return ret ?: err;
+}
+
+static int qcom_snps_eusb2_phy_set_mode(struct phy *phy, enum phy_mode mode,
+					int submode)
+{
+	struct qcom_snps_eusb2_phy_priv *priv = dev_get_priv(phy->dev);
+
+	return generic_phy_set_mode(&priv->repeater, mode, submode);
+}
+
 static int qcom_snps_eusb2_phy_power_on(struct phy *phy)
 {
 	struct qcom_snps_eusb2_phy_priv *qcom_snps_eusb2 = dev_get_priv(phy->dev);
 	int ret;
 
-	/* TODO Repeater */
+	ret = clk_prepare_enable(qcom_snps_eusb2->ref_clk);
+	if (ret)
+		return ret;
 
-	clk_prepare_enable(qcom_snps_eusb2->ref_clk);
+	ret = reset_assert_bulk(&qcom_snps_eusb2->resets);
+	if (ret)
+		goto disable_clk;
+	udelay(100);
 
 	ret = reset_deassert_bulk(&qcom_snps_eusb2->resets);
 	if (ret)
-		return ret;
+		goto disable_clk;
 
 	ret = qcom_snps_eusb2_usb_init(phy);
-	if (ret)
-		return ret;
+	if (ret) {
+		reset_assert_bulk(&qcom_snps_eusb2->resets);
+		goto disable_clk;
+	}
 
 	return 0;
+
+disable_clk:
+	clk_disable_unprepare(qcom_snps_eusb2->ref_clk);
+	return ret;
 }
 
 static int qcom_snps_eusb2_phy_power_off(struct phy *phy)
@@ -342,10 +408,30 @@ static int qcom_snps_eusb2_phy_probe(struct udevice *dev)
 		return ret;
 	}
 
+	if (dev_read_prop(dev, "vdd-supply", NULL)) {
+		ret = device_get_supply_regulator(dev, "vdd-supply", &qcom_snps_eusb2->vdd);
+		if (ret)
+			return ret;
+	}
+	if (dev_read_prop(dev, "vdda12-supply", NULL)) {
+		ret = device_get_supply_regulator(dev, "vdda12-supply",
+						  &qcom_snps_eusb2->vdda12);
+		if (ret)
+			return ret;
+	}
+	if (dev_read_prop(dev, "phys", NULL)) {
+		ret = generic_phy_get_by_index(dev, 0, &qcom_snps_eusb2->repeater);
+		if (ret)
+			return ret;
+	}
+
 	return 0;
 }
 
 static struct phy_ops qcom_snps_eusb2_phy_ops = {
+	.init = qcom_snps_eusb2_phy_init,
+	.exit = qcom_snps_eusb2_phy_exit,
+	.set_mode = qcom_snps_eusb2_phy_set_mode,
 	.power_on = qcom_snps_eusb2_phy_power_on,
 	.power_off = qcom_snps_eusb2_phy_power_off,
 };

@@ -55,6 +55,13 @@ config PHY_QCOM_SNPS_EUSB2
 	  High-Speed PHY driver. This driver supports the Hi-Speed PHY which
 	  is usually paired with Synopsys DWC3 USB IPs on MSM SOCs.
 
+config PHY_QCOM_PMIC_EUSB2_REPEATER
+	bool "Qualcomm PM8550B eUSB2 repeater"
+	depends on PHY && PMIC_QCOM && DM_REGULATOR
+	help
+	  Support the PM8550B eUSB2 repeater connected to the Synopsys
+	  eUSB2 PHY on Qualcomm SM8550 boards.
+
 config PHY_QCOM_USB_HS_28NM
 	bool "Qualcomm 28nm High-Speed PHY"
 	depends on PHY && ARCH_SNAPDRAGON
