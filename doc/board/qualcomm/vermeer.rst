@@ -7,6 +7,9 @@ This target chainloads U-Boot from the stock Qualcomm ABL using an Android
 boot image. XBL, ABL, TrustZone and the partition table are not replaced.
 The bootloader must already be unlocked.
 
+This installation uses slot B for Linux. All installation and restore
+commands below explicitly address ``boot_b`` and ``vendor_boot_b``.
+
 The initial port provides:
 
 * ABL's 1440 x 3200 simple framebuffer and a volume/power button menu.
@@ -64,6 +67,8 @@ DTB. This allows a temporary test with the stock fastboot implementation:
 
 ::
 
+    fastboot getvar current-slot
+    fastboot set_active b
     fastboot boot dist-vermeer/boot.img
 
 This command does not install U-Boot. The built-in DT uses the Qualcomm
@@ -109,20 +114,33 @@ Installing and restoring
 -----------------------
 
 Only after a successful temporary boot and Linux handoff, the same image
-can be installed with ``fastboot flash boot dist-vermeer/boot.img``.
-The self-contained image does not require replacing ``vendor_boot``.
+can be installed with ``fastboot flash boot_b dist-vermeer/boot.img``.
+The self-contained image includes its control DTB and does not require
+replacing ``vendor_boot_b``.
 
 The alternative external-DTB installation uses both
-``boot-external-dtb.img`` as ``boot`` and ``vendor_boot.img`` as
-``vendor_boot``. Keep the known-working pair available when testing it.
+``boot-external-dtb.img`` as ``boot_b`` and ``vendor_boot.img`` as
+``vendor_boot_b``. Install this matching pair from ABL fastboot:
+
+::
+
+    fastboot flash boot_b dist-vermeer/boot-external-dtb.img
+    fastboot flash vendor_boot_b dist-vermeer/vendor_boot.img
+    fastboot set_active b
+    fastboot reboot
+
+The full Linux DTB is loaded separately from ``/boot`` by extlinux.
+Keep the known-working direct-Linux pair available when testing the port.
 
 When kernel inputs were supplied, ``restore-linux/boot.img`` and
 ``restore-linux/vendor_boot.img`` reproduce the direct Linux boot path:
 
 ::
 
-    fastboot flash boot dist-vermeer/restore-linux/boot.img
-    fastboot flash vendor_boot dist-vermeer/restore-linux/vendor_boot.img
+    fastboot flash boot_b dist-vermeer/restore-linux/boot.img
+    fastboot flash vendor_boot_b dist-vermeer/restore-linux/vendor_boot.img
+    fastboot set_active b
+    fastboot reboot
 
 These restore images contain the supplied Linux kernel/DTB, not an Android
 firmware backup. They do not change the Linux root filesystem or modules.
