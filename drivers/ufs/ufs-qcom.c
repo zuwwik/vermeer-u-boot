@@ -317,7 +317,7 @@ static u32 ufs_qcom_get_core_clk_unipro_max_freq(struct ufs_hba *hba)
 		goto fallback;
 
 	/* Try parsing the opps */
-	if (!ofnode_parse_phandle_with_args(node, "required-opps",
+	if (!ofnode_parse_phandle_with_args(node, "operating-points-v2",
 					    NULL, 0, 0, &opp_table) &&
 	    ofnode_device_is_compatible(opp_table.node, "operating-points-v2")) {
 		ofnode opp_node;
