@@ -59,6 +59,15 @@ config SPL_NVMEM
 	  up hardware configuration data such as MAC addresses and calibration
 	  settings.
 
+config QCOM_SPMI_SDAM
+	bool "Qualcomm SPMI SDAM storage"
+	depends on MISC && PMIC_QCOM
+	help
+	  Access the data area of Qualcomm PMIC SDAM peripherals through SPMI.
+	  This provides an NVMEM backend for cells such as the reboot reason.
+	  Peripheral control registers are excluded from the writable range.
+	  Cell addresses and layouts are provided by the device tree.
+
 config ALTERA_SYSID
 	bool "Altera Sysid support"
 	depends on MISC

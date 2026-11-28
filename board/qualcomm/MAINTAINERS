@@ -7,6 +7,7 @@ S:	Maintained
 F:	board/qualcomm/vermeer.env
 F:	configs/xiaomi_vermeer_defconfig
 F:	doc/board/qualcomm/vermeer.rst
+F:	drivers/misc/qcom-spmi-sdam.c
 F:	drivers/phy/qcom/phy-qcom-pmic-eusb2-repeater.c
 F:	dts/upstream/src/arm64/qcom/sm8550-xiaomi-vermeer.dts
 F:	tools/vermeer/
