@@ -15,7 +15,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = 4096
-LINUX_ARGS = ("earlycon clk_ignore_unused pd_ignore_unused console=ttyGS0 "
+LINUX_ARGS = ("earlycon clk_ignore_unused pd_ignore_unused "
+              "plymouth.ignore-serial-consoles console=ttyGS0 "
               "console=tty0 root={root} rootwait rw bootconfig")
 
 
