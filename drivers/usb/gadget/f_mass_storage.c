@@ -2497,8 +2497,10 @@ static struct fsg_common *fsg_common_init(struct fsg_common *common,
 
 	for (i = 0; i < nluns; i++) {
 		common->luns[i].removable = 1;
+		common->luns[i].initially_ro = ums[i].read_only;
 
-		rc = fsg_lun_open(&common->luns[i], ums[i].num_sectors, ums->block_dev.blksz, "");
+		rc = fsg_lun_open(&common->luns[i], ums[i].num_sectors,
+				  ums[i].block_dev.blksz, "");
 		if (rc)
 			goto error_luns;
 	}

@@ -40,6 +40,9 @@ static int ums_write_sector(struct ums *ums_dev,
 	lbaint_t blkstart = start + ums_dev->start_sector;
 	int ret;
 
+	if (ums_dev->read_only)
+		return -EROFS;
+
 	ret = blk_dselect_hwpart(block_dev, ums_dev->hwpart);
 	if (ret && ret != -ENOSYS)
 		return ret;
@@ -63,7 +66,8 @@ static void ums_fini(void)
 
 #define UMS_NAME_LEN 16
 
-static int ums_init(const char *devtype, const char *devnums_part_str)
+static int ums_init(const char *devtype, const char *devnums_part_str,
+		    bool read_only)
 {
 	char *s, *t, *devnum_part_str, *name;
 	struct blk_desc *block_dev;
@@ -121,6 +125,7 @@ static int ums_init(const char *devtype, const char *devnums_part_str)
 		ums[ums_count].name = name;
 		ums[ums_count].block_dev = *block_dev;
 		ums[ums_count].hwpart = block_dev->hwpart;
+		ums[ums_count].read_only = read_only;
 
 		printf("UMS: LUN %d, dev %s %d, hwpart %d, sector %#x, count %#x\n",
 		       ums_count, devtype, ums[ums_count].block_dev.devnum,
@@ -153,8 +158,15 @@ static int do_usb_mass_storage(struct cmd_tbl *cmdtp, int flag,
 	struct udevice *udc;
 	int rc;
 	int cable_ready_timeout __maybe_unused;
+	bool read_only = false;
 
-	if (argc < 3)
+	if (argc > 1 && !strcmp(argv[1], "-r")) {
+		read_only = true;
+		argc--;
+		argv++;
+	}
+
+	if (argc < 3 || argc > 4)
 		return CMD_RET_USAGE;
 
 	usb_controller = argv[1];
@@ -166,7 +178,7 @@ static int do_usb_mass_storage(struct cmd_tbl *cmdtp, int flag,
 		devnum  = argv[2];
 	}
 
-	rc = ums_init(devtype, devnum);
+	rc = ums_init(devtype, devnum, read_only);
 	if (rc < 0)
 		return CMD_RET_FAILURE;
 
@@ -263,8 +275,9 @@ cleanup_ums_init:
 	return rc;
 }
 
-U_BOOT_CMD(ums, 4, 1, do_usb_mass_storage,
-	"Use the UMS [USB Mass Storage]",
-	"<USB_controller> [<devtype>] <dev[:part]>  e.g. ums 0 mmc 0\n"
-	"    devtype defaults to mmc"
+U_BOOT_CMD(ums, 5, 1, do_usb_mass_storage,
+	   "Use the UMS [USB Mass Storage]",
+	   "[-r] <USB_controller> [<devtype>] <dev[:part]>  e.g. ums 0 mmc 0\n"
+	   "    -r exposes write-protected media\n"
+	   "    devtype defaults to mmc"
 );

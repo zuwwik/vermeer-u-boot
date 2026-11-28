@@ -11,7 +11,7 @@ Synopsis
 
 ::
 
-    ums <dev> [<interface>] <devnum[:partnum]>
+    ums [-r] <dev> [<interface>] <devnum[:partnum]>
 
 Description
 -----------
@@ -22,6 +22,9 @@ to a USB host and to enable file transfers. U-Boot, the USB device, acts as a
 simple external hard drive plugged on the host USB port.
 
 This command "ums" stays in the USB's treatment loop until user enters Ctrl-C.
+
+-r
+    expose write-protected media and reject host writes
 
 dev
     USB gadget device number
@@ -43,6 +46,7 @@ Example
 
     => ums 0 mmc 0
     => ums 0 usb 1:2
+    => ums -r 0 scsi 0:1
 
 Configuration
 -------------

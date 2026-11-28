@@ -23,6 +23,7 @@ struct ums {
 	const char *name;
 	struct blk_desc block_dev;
 	int hwpart;
+	bool read_only;
 };
 
 int fsg_init(struct ums *ums_devs, int count, struct udevice *udc);
