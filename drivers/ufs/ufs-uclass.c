@@ -770,6 +770,9 @@ static void ufshcd_cache_flush(void *addr, unsigned long size)
 	uintptr_t start_addr = (uintptr_t)addr & ~(ARCH_DMA_MINALIGN - 1);
 	uintptr_t end_addr = ALIGN((uintptr_t)addr + size, ARCH_DMA_MINALIGN);
 
+	if (!size)
+		return;
+
 	flush_dcache_range(start_addr, end_addr);
 }
 
@@ -782,6 +785,9 @@ static void ufshcd_cache_invalidate(void *addr, unsigned long size)
 {
 	uintptr_t start_addr = (uintptr_t)addr & ~(ARCH_DMA_MINALIGN - 1);
 	uintptr_t end_addr = ALIGN((uintptr_t)addr + size, ARCH_DMA_MINALIGN);
+
+	if (!size)
+		return;
 
 	invalidate_dcache_range(start_addr, end_addr);
 }
