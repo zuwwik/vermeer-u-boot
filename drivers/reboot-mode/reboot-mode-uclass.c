@@ -6,8 +6,32 @@
 #include <dm.h>
 #include <dm/device_compat.h>
 #include <dm/devres.h>
+#include <dm/device-internal.h>
 #include <exports.h>
 #include <reboot-mode/reboot-mode.h>
+
+int dm_reboot_mode_set_by_name(const char *name)
+{
+	struct reboot_mode_uclass_platdata *plat;
+	struct reboot_mode_ops *ops;
+	struct udevice *dev;
+	struct uclass *uc;
+	int i, ret;
+
+	uclass_id_foreach_dev(UCLASS_REBOOT_MODE, dev, uc) {
+		ret = device_probe(dev);
+		if (ret)
+			return ret;
+		plat = dev_get_uclass_plat(dev);
+		ops = reboot_mode_get_ops(dev);
+		for (i = 0; i < plat->count; i++) {
+			if (!strcmp(name, plat->modes[i].mode_name))
+				return ops->set ? ops->set(dev, plat->modes[i].mode_id) : -ENOSYS;
+		}
+	}
+
+	return -ENOENT;
+}
 
 int dm_reboot_mode_update(struct udevice *dev)
 {

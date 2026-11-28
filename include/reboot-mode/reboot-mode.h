@@ -53,4 +53,11 @@ struct reboot_mode_ops {
  */
 int dm_reboot_mode_update(struct udevice *dev);
 
+/**
+ * dm_reboot_mode_set_by_name() - Store a reboot mode described in the DT.
+ * @name: Mode name without the mode- prefix
+ * Return: 0 on success, -ENOENT if not found, negative error code on failure
+ */
+int dm_reboot_mode_set_by_name(const char *name);
+
 #endif /* REBOOT_MODE_REBOOT_MODE_H__ */

@@ -13,6 +13,7 @@
 #include <hang.h>
 #include <log.h>
 #include <regmap.h>
+#include <reboot-mode/reboot-mode.h>
 #include <spl.h>
 #include <sysreset.h>
 #include <dm/device-internal.h>
@@ -127,6 +128,18 @@ int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 
 	if (argc == 2 && argv[1][0] == '-' && argv[1][1] == 'w') {
 		reset_type = SYSRESET_WARM;
+	}
+	if (argc == 2 && !strcmp(argv[1], "-b")) {
+		int ret;
+
+		if (!IS_ENABLED(CONFIG_DM_REBOOT_MODE))
+			return CMD_RET_USAGE;
+		ret = dm_reboot_mode_set_by_name("bootloader");
+
+		if (ret) {
+			printf("Cannot set bootloader reboot mode: %d\n", ret);
+			return CMD_RET_FAILURE;
+		}
 	}
 
 	printf("resetting ...\n");

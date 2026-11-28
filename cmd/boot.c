@@ -60,7 +60,8 @@ U_BOOT_CMD(
 	reset, 2, 0,	do_reset,
 	"Perform RESET of the CPU",
 	"- cold boot without level specifier\n"
-	"reset -w - warm reset if implemented"
+	"reset -w - warm reset if implemented\n"
+	"reset -b - reboot to bootloader if a reboot-mode backend is enabled"
 );
 
 #ifdef CONFIG_CMD_POWEROFF
