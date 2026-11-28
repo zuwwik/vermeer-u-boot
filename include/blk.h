@@ -275,6 +275,14 @@ struct blk_ops {
 	 */
 	int (*buffer_aligned)(struct udevice *dev, struct bounce_buffer *state);
 #endif	/* CONFIG_BOUNCE_BUFFER */
+
+	/**
+	 * flush() - commit pending writes to persistent storage
+	 *
+	 * @dev: Block device to flush
+	 * Return: 0 on success, negative error code on failure
+	 */
+	int (*flush)(struct udevice *dev);
 };
 
 #if CONFIG_IS_ENABLED(BLK)
@@ -291,6 +299,7 @@ unsigned long blk_dwrite(struct blk_desc *block_dev, lbaint_t start,
 			 lbaint_t blkcnt, const void *buffer);
 unsigned long blk_derase(struct blk_desc *block_dev, lbaint_t start,
 			 lbaint_t blkcnt);
+int blk_dflush(struct blk_desc *block_dev);
 
 #endif /* BLK */
 
@@ -559,6 +568,11 @@ static inline ulong blk_derase(struct blk_desc *block_dev, lbaint_t start,
 {
 	blkcache_invalidate(block_dev->uclass_id, block_dev->devnum);
 	return block_dev->block_erase(block_dev, start, blkcnt);
+}
+
+static inline int blk_dflush(struct blk_desc *block_dev)
+{
+	return 0;
 }
 
 /**

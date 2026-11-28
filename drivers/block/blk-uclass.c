@@ -531,6 +531,13 @@ ulong blk_derase(struct blk_desc *desc, lbaint_t start, lbaint_t blkcnt)
 	return blk_erase(desc->bdev, start, blkcnt);
 }
 
+int blk_dflush(struct blk_desc *desc)
+{
+	const struct blk_ops *ops = blk_get_ops(desc->bdev);
+
+	return ops->flush ? ops->flush(desc->bdev) : 0;
+}
+
 int blk_find_from_parent(struct udevice *parent, struct udevice **devp)
 {
 	struct udevice *dev;

@@ -246,6 +246,12 @@ static ulong scsi_write(struct udevice *dev, lbaint_t blknr, lbaint_t blkcnt,
 	uintptr_t buf_addr;
 	struct scsi_cmd *pccb = (struct scsi_cmd *)&tempccb;
 
+	if (!blkcnt)
+		return 0;
+	/* WRITE (10) has a 32-bit LBA and a 16-bit transfer length. */
+	if (blknr > U32_MAX || blkcnt - 1 > U32_MAX - blknr)
+		return -E2BIG;
+
 	/* Setup device */
 	pccb->target = block_dev->target;
 	pccb->lun = block_dev->lun;
@@ -256,6 +262,9 @@ static ulong scsi_write(struct udevice *dev, lbaint_t blknr, lbaint_t blkcnt,
 		max_blks = uc_plat->max_bytes_per_req / block_dev->blksz;
 	else
 		max_blks = SCSI_MAX_BLK;
+	max_blks = min_t(lbaint_t, max_blks, U16_MAX);
+	if (!max_blks)
+		return -EINVAL;
 
 	debug("\n%s: dev %d startblk " LBAF ", blccnt " LBAF " buffer %lx\n",
 	      __func__, block_dev->devnum, start, blks, (unsigned long)buffer);
@@ -287,6 +296,26 @@ static ulong scsi_write(struct udevice *dev, lbaint_t blknr, lbaint_t blkcnt,
 	debug("%s: end startblk " LBAF ", blccnt " LBAF " buffer %lX\n",
 	      __func__, start, blocks, buf_addr);
 	return blkcnt;
+}
+
+static int scsi_flush(struct udevice *dev)
+{
+	struct blk_desc *desc = dev_get_uclass_plat(dev);
+	struct udevice *bdev = dev->parent;
+	struct scsi_plat *plat = dev_get_uclass_plat(bdev);
+	struct scsi_cmd *cmd = &tempccb;
+
+	if (!plat->supports_cache_flush)
+		return 0;
+
+	memset(cmd, 0, sizeof(*cmd));
+	cmd->target = desc->target;
+	cmd->lun = desc->lun;
+	cmd->cmd[0] = SCSI_SYNC_CACHE;
+	cmd->cmdlen = 10;
+	cmd->dma_dir = DMA_NONE;
+
+	return scsi_exec(bdev, cmd);
 }
 
 /*******************************************************************************
@@ -704,6 +733,7 @@ static const struct blk_ops scsi_blk_ops = {
 	.read	= scsi_read,
 	.write	= scsi_write,
 	.erase  = scsi_erase,
+	.flush	= scsi_flush,
 #if IS_ENABLED(CONFIG_BOUNCE_BUFFER)
 	.buffer_aligned	= scsi_buffer_aligned,
 #endif	/* CONFIG_BOUNCE_BUFFER */

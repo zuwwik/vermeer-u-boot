@@ -269,12 +269,14 @@ struct __packed scsi_write10_req {
  * @max_lun: Maximum number of logical units
  * @max_id: Maximum number of target ids
  * @max_bytes_per_req: Maximum number of bytes per read/write request
+ * @supports_cache_flush: Controller supports SYNCHRONIZE CACHE (10)
  */
 struct scsi_plat {
 	unsigned long base;
 	unsigned long max_lun;
 	unsigned long max_id;
 	unsigned long max_bytes_per_req;
+	bool supports_cache_flush;
 };
 
 /* Operations for SCSI */
