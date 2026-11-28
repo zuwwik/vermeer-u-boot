@@ -8,25 +8,34 @@ config UFS
 	  This selects support for Universal Flash Subsystem (UFS).
 	  Say Y here if you want UFS Support.
 
+config UFS_PROTECT_CONFIG
+	bool "Protect persistent UFS configuration"
+	depends on UFS
+	help
+	  Reject descriptor, attribute and persistent flag writes. The volatile
+	  fDeviceInit flag and host/link setup remain available. Normal block
+	  reads, writes and cache synchronization are allowed; formatting,
+	  sanitizing and other device-management SCSI commands are rejected.
+
 config UFS_READ_ONLY
 	bool "Restrict UFS to read-only commands"
 	depends on UFS
+	select UFS_PROTECT_CONFIG
 	help
-	  Permit only inquiry, capacity, sense and read SCSI commands. Reject
-	  descriptor/attribute writes, including automatic bRefClkFreq changes.
-	  The volatile fDeviceInit flag and host/link setup remain necessary to
-	  initialize the device. Keep the initial PWM link without switching to
-	  HS mode unless UFS_READ_ONLY_HS is selected. This is a driver policy,
-	  not a hardware lock.
+	  Permit only inquiry, capacity, sense and read SCSI commands. Block
+	  writes and cache synchronization are rejected as well as persistent
+	  configuration changes. Keep the initial PWM link unless the
+	  Qualcomm HS-G1 policy is selected.
 
-config UFS_READ_ONLY_HS
-	bool "Allow bounded HS-G1 link setup with the read-only policy"
-	depends on UFS_READ_ONLY && UFS_QCOM
+config UFS_QCOM_HS_GEAR_1
+	bool "Limit Qualcomm UFS to HS-G1 with one lane"
+	depends on UFS_QCOM
 	help
-	  Negotiate HS Gear 1, Rate B, one lane on Qualcomm controllers while
-	  retaining all read-only SCSI/query restrictions. Only volatile link
-	  attributes change; a reference-clock mismatch still aborts probing.
-	  Leave disabled to keep the initial PWM link.
+	  Negotiate HS Gear 1, Rate B, one lane on Qualcomm controllers. Only
+	  volatile link attributes change; persistent device configuration is
+	  controlled separately by UFS_PROTECT_CONFIG.
+	  Leave disabled to use the controller's normal gear and lane limits.
+	  The board's limit-hs-gear property may impose a lower gear limit.
 
 config UFS_AMD_VERSAL2
 	bool "AMD Versal Gen 2 UFS controller platform driver"

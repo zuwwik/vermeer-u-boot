@@ -197,7 +197,7 @@ static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
 	else
 		dev_warn(hba->dev, "Ignoring invalid HS gear limit %u\n", limit);
 
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY_HS))
+	if (IS_ENABLED(CONFIG_UFS_QCOM_HS_GEAR_1))
 		max_gear = min(max_gear, (u32)1);
 
 	return max_gear;
@@ -211,7 +211,7 @@ static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
 
 	if (!max_gear)
 		return -EINVAL;
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY_HS) &&
+	if (IS_ENABLED(CONFIG_UFS_QCOM_HS_GEAR_1) &&
 	    ((max_pwr_info->info.pwr_rx != FAST_MODE &&
 	      max_pwr_info->info.pwr_rx != FASTAUTO_MODE) ||
 	     (max_pwr_info->info.pwr_tx != FAST_MODE &&
@@ -221,7 +221,7 @@ static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
 	max_pwr_info->info.gear_rx = min(max_pwr_info->info.gear_rx, max_gear);
 	/* Qualcomm UFS only support symmetric Gear */
 	max_pwr_info->info.gear_tx = max_pwr_info->info.gear_rx;
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY_HS)) {
+	if (IS_ENABLED(CONFIG_UFS_QCOM_HS_GEAR_1)) {
 		max_pwr_info->info.lane_rx = 1;
 		max_pwr_info->info.lane_tx = 1;
 	}

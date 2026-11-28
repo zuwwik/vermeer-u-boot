@@ -27,6 +27,7 @@
 #include <asm/dma-mapping.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
+#include <linux/sizes.h>
 #include <linux/dma-mapping.h>
 
 #include "ufs.h"
@@ -44,6 +45,7 @@
 #define QUERY_REQ_RETRIES 3
 /* Query request timeout */
 #define QUERY_REQ_TIMEOUT 1500 /* 1.5 seconds */
+#define SCSI_WRITE_TIMEOUT 30000
 
 /* maximum timeout in ms for a general UIC command */
 #define UFS_UIC_CMD_TIMEOUT	1000
@@ -912,7 +914,7 @@ static int ufshcd_comp_devman_upiu(struct ufs_hba *hba,
 	u32 upiu_flags;
 	int ret = 0;
 
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && cmd_type == DEV_CMD_TYPE_QUERY &&
+	if (IS_ENABLED(CONFIG_UFS_PROTECT_CONFIG) && cmd_type == DEV_CMD_TYPE_QUERY &&
 	    !ufshcd_read_only_query(hba->dev_cmd.query.request.upiu_req.opcode,
 				  hba->dev_cmd.query.request.upiu_req.idn))
 		return -EROFS;
@@ -978,7 +980,8 @@ int ufshcd_shutdown(struct udevice *dev)
 	return 0;
 }
 
-static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag)
+static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag,
+			       unsigned int timeout_ms)
 {
 	unsigned long start;
 	u32 intr_status;
@@ -998,7 +1001,7 @@ static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag)
 		enabled_intr_status = intr_status & hba->intr_mask;
 		ufshcd_writel(hba, intr_status, REG_INTERRUPT_STATUS);
 
-		if (get_timer(start) > QUERY_REQ_TIMEOUT)
+		if (get_timer(start) > timeout_ms)
 			return ufshcd_fail_transfer(hba, -ETIMEDOUT, intr_status);
 
 		if (enabled_intr_status & (UFSHCD_ERROR_MASK | UIC_LINK_LOST))
@@ -1099,7 +1102,7 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba, enum dev_cmd_type cmd_type,
 	if (err)
 		return err;
 
-	err = ufshcd_send_command(hba, TASK_TAG);
+	err = ufshcd_send_command(hba, TASK_TAG, timeout);
 	if (err)
 		return err;
 
@@ -1762,11 +1765,26 @@ static bool ufshcd_read_only_scsi(const struct scsi_cmd *pccb)
 	}
 }
 
+static bool ufshcd_block_scsi(const struct scsi_cmd *pccb)
+{
+	if (ufshcd_read_only_scsi(pccb))
+		return true;
+	if (pccb->cmdlen != 10)
+		return false;
+	if (pccb->cmd[0] == SCSI_WRITE10)
+		return pccb->dma_dir == DMA_TO_DEVICE;
+	if (pccb->cmd[0] == SCSI_SYNC_CACHE)
+		return pccb->dma_dir == DMA_NONE && !pccb->datalen;
+
+	return false;
+}
+
 static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 {
 	struct ufs_hba *hba = dev_get_uclass_priv(scsi_dev->parent);
 	u32 upiu_flags;
 	int ocs, result = 0;
+	unsigned int timeout_ms = QUERY_REQ_TIMEOUT;
 	u8 scsi_status;
 
 	pccb->status = 0;
@@ -1776,6 +1794,8 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 		return hba->transfer_error;
 	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && !ufshcd_read_only_scsi(pccb))
 		return -EROFS;
+	if (IS_ENABLED(CONFIG_UFS_PROTECT_CONFIG) && !ufshcd_block_scsi(pccb))
+		return -EOPNOTSUPP;
 
 	ufshcd_prepare_req_desc_hdr(hba, &upiu_flags, pccb->dma_dir);
 	ufshcd_prepare_utp_scsi_cmd_upiu(hba, pccb, upiu_flags);
@@ -1783,7 +1803,9 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 
 	ufshcd_cache_flush(pccb->pdata, pccb->datalen);
 
-	result = ufshcd_send_command(hba, TASK_TAG);
+	if (pccb->dma_dir == DMA_TO_DEVICE || pccb->cmd[0] == SCSI_SYNC_CACHE)
+		timeout_ms = SCSI_WRITE_TIMEOUT;
+	result = ufshcd_send_command(hba, TASK_TAG, timeout_ms);
 	if (result)
 		return result;
 
@@ -2026,14 +2048,14 @@ static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
 		goto out;
 	}
 
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY))
-		dev_info(hba->dev, "UFS read-only bRefClkFreq: device=%u host=%u\n",
+	if (IS_ENABLED(CONFIG_UFS_PROTECT_CONFIG))
+		dev_info(hba->dev, "UFS bRefClkFreq: device=%u host=%u\n",
 			 dev_ref_clk_freq, host_ref_clk_freq);
 
 	if (dev_ref_clk_freq == host_ref_clk_freq)
 		goto out; /* nothing to update */
 
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY)) {
+	if (IS_ENABLED(CONFIG_UFS_PROTECT_CONFIG)) {
 		dev_err(hba->dev,
 			"bRefClkFreq mismatch: device=%u host=%u; leaving device unchanged\n",
 			dev_ref_clk_freq, host_ref_clk_freq);
@@ -2318,7 +2340,7 @@ static int ufs_start(struct ufs_hba *hba)
 		return ret;
 
 	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) &&
-	    !IS_ENABLED(CONFIG_UFS_READ_ONLY_HS)) {
+	    !IS_ENABLED(CONFIG_UFS_QCOM_HS_GEAR_1)) {
 		dev_info(hba->dev, "UFS read-only: keeping initial PWM link\n");
 		ufshcd_print_pwr_info(hba);
 		return 0;
@@ -2350,14 +2372,19 @@ static int ufshcd_setup_scsi(struct udevice *ufs_dev, struct scsi_plat *scsi_pla
 {
 	u32 max_luns = dev_read_u32_default(ufs_dev, "u-boot,ufs-max-luns",
 					   UFS_MAX_LUNS);
+	u32 max_bytes = dev_read_u32_default(ufs_dev, "u-boot,ufs-max-transfer-size",
+			IS_ENABLED(CONFIG_UFS_READ_ONLY) ?
+			UFS_READ_ONLY_MAX_BYTES : UFS_MAX_BYTES);
 
 	if (!max_luns || max_luns > UFS_MAX_LUNS)
+		return -EINVAL;
+	if (max_bytes < SZ_4K || max_bytes > UFS_MAX_BYTES || !IS_ALIGNED(max_bytes, SZ_4K))
 		return -EINVAL;
 
 	scsi_plat->max_id = UFSHCD_MAX_ID;
 	scsi_plat->max_lun = max_luns;
-	scsi_plat->max_bytes_per_req = IS_ENABLED(CONFIG_UFS_READ_ONLY) ?
-		UFS_READ_ONLY_MAX_BYTES : UFS_MAX_BYTES;
+	scsi_plat->max_bytes_per_req = max_bytes;
+	scsi_plat->supports_cache_flush = true;
 	return 0;
 }
 
@@ -2403,9 +2430,9 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	if (hba->quirks & UFSHCD_QUIRK_BROKEN_64BIT_ADDRESS)
 		hba->capabilities &= ~MASK_64_ADDRESSING_SUPPORT;
 	/* Buffers may live above 4 GiB; never truncate DMA addresses. */
-	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && sizeof(phys_addr_t) > 4 &&
+	if (IS_ENABLED(CONFIG_UFS_PROTECT_CONFIG) && sizeof(phys_addr_t) > 4 &&
 	    !(hba->capabilities & MASK_64_ADDRESSING_SUPPORT)) {
-		dev_err(hba->dev, "UFS read-only policy requires 64-bit DMA on this build\n");
+		dev_err(hba->dev, "Protected UFS configuration requires 64-bit DMA on this build\n");
 		return -EOPNOTSUPP;
 	}
 
