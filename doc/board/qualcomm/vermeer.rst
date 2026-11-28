@@ -73,6 +73,10 @@ the power key selects it. Holding Volume Down during startup opens the menu
 without a countdown. Fastboot, USB console, shell, board information, reset
 and poweroff are available from the same menu.
 
+USB storage exposes only the ESP as write-protected media. It does not expose
+the partition table or the Linux root filesystem. Press a phone key to leave
+USB storage.
+
 The USB console waits for a host serial connection. It exposes the U-Boot
 shell through a CDC ACM serial port at 115200 baud. Fastboot supports RAM
 downloads and diagnostic commands; it is not a UFS flashing backend.
