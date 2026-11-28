@@ -405,7 +405,9 @@ static int fastboot_tx_write(const char *buffer, unsigned int buffer_size)
 	memcpy(in_req->buf, buffer, buffer_size);
 	in_req->length = buffer_size;
 
-	usb_ep_dequeue(fastboot_func->in_ep, in_req);
+	/* DWC3 logs a dequeue miss; during console drain it feeds itself. */
+	if (in_req->status == -EINPROGRESS)
+		usb_ep_dequeue(fastboot_func->in_ep, in_req);
 
 	ret = usb_ep_queue(fastboot_func->in_ep, in_req, 0);
 	if (ret)
@@ -501,6 +503,13 @@ static int multiresponse_cmd = -1;
 static void multiresponse_on_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	char response[FASTBOOT_RESPONSE_LEN] = {0};
+
+	/* Endpoint shutdown/cancellation must not start another transfer. */
+	if (req->status) {
+		multiresponse_cmd = -1;
+		req->complete = fastboot_complete;
+		return;
+	}
 
 	if (multiresponse_cmd == -1)
 		return;

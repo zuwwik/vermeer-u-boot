@@ -27,6 +27,7 @@ static ulong qcom_rpmh_clk_get_rate(struct clk *clk)
 
 	switch (clk->id) {
 	case RPMH_CXO_CLK:
+	case RPMH_CXO_CLK_A:
 		return cxo_rate;
 	default:
 		return clk->rate;
@@ -48,7 +49,10 @@ static struct clk_ops qcom_rpmh_clk_ops = {
 static const struct udevice_id qcom_rpmh_clk_ids[] = {
 	{ .compatible = "qcom,sa8775p-rpmh-clk", .data = TCXO_DIV2_RATE },
 	{ .compatible = "qcom,sc7280-rpmh-clk", .data = TCXO_DIV2_RATE },
-	{ .compatible = "qcom,sm8550-rpmh-clk", .data = TCXO_DIV2_RATE },
+	/* SM8550's upstream CXO ID is the 38.4 MHz pad clock. The separate
+	 * bi-tcxo-div2 DT clock provides the 19.2 MHz internal clock.
+	 */
+	{ .compatible = "qcom,sm8550-rpmh-clk", .data = TCXO_RATE },
 	{ .compatible = "qcom,sm8650-rpmh-clk", .data = TCXO_DIV2_RATE },
 	{ }
 };

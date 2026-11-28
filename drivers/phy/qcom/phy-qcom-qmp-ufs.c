@@ -17,6 +17,8 @@
 #include <generic-phy.h>
 #include <malloc.h>
 #include <reset.h>
+#include <power/regulator.h>
+#include <power/ufs-supplies.h>
 
 #include <asm/io.h>
 #include <linux/bitops.h>
@@ -1502,7 +1504,25 @@ static int qmp_ufs_power_off(struct phy *phy)
 
 static int qmp_ufs_vreg_init(struct udevice *dev, struct qmp_ufs_priv *qmp)
 {
-	/* TOFIX: Add regulator support, but they should be voted at boot time already */
+	const struct qmp_ufs_cfg *cfg = qmp->cfg;
+	struct udevice *supply;
+	char name[48];
+	int i, ret;
+
+	/* Verify inherited votes, or prepare supplies with explicit DT opt-in. */
+	if (!IS_ENABLED(CONFIG_UFS_READ_ONLY))
+		return 0;
+
+	for (i = 0; i < cfg->num_vregs; i++) {
+		snprintf(name, sizeof(name), "%s-supply", cfg->vreg_list[i]);
+		ret = device_get_supply_regulator(dev, name, &supply);
+		if (ret)
+			return ret;
+		ret = ufs_prepare_supply(supply,
+					 dev_read_bool(dev, "u-boot,ufs-supply-init"));
+		if (ret)
+			return ret;
+	}
 
 	return 0;
 }
@@ -1511,7 +1531,7 @@ static int qmp_ufs_reset_init(struct udevice *dev, struct qmp_ufs_priv *qmp)
 {
 	const struct qmp_ufs_cfg *cfg = qmp->cfg;
 	int num = cfg->num_resets;
-	int i, ret;
+	int i, ret, cleanup_ret;
 
 	qmp->reset_count = 0;
 	qmp->resets = devm_kcalloc(dev, num, sizeof(*qmp->resets), GFP_KERNEL);
@@ -1531,8 +1551,8 @@ static int qmp_ufs_reset_init(struct udevice *dev, struct qmp_ufs_priv *qmp)
 	return 0;
 
 reset_get_err:
-	ret = reset_release_all(qmp->resets, qmp->reset_count);
-	if (ret)
+	cleanup_ret = reset_release_all(qmp->resets, qmp->reset_count);
+	if (cleanup_ret)
 		dev_warn(dev, "failed to disable all resets\n");
 
 	return ret;
@@ -1542,7 +1562,7 @@ static int qmp_ufs_clk_init(struct udevice *dev, struct qmp_ufs_priv *qmp)
 {
 	const struct qmp_ufs_cfg *cfg = qmp->cfg;
 	int num = cfg->num_clks;
-	int i, ret;
+	int i, ret, cleanup_ret;
 
 	qmp->clk_count = 0;
 	qmp->clks = devm_kcalloc(dev, num, sizeof(*qmp->clks), GFP_KERNEL);
@@ -1566,8 +1586,8 @@ static int qmp_ufs_clk_init(struct udevice *dev, struct qmp_ufs_priv *qmp)
 	return 0;
 
 clk_get_err:
-	ret = clk_release_all(qmp->clks, qmp->clk_count);
-	if (ret)
+	cleanup_ret = clk_release_all(qmp->clks, qmp->clk_count);
+	if (cleanup_ret)
 		dev_warn(dev, "failed to disable all clocks\n");
 
 	return ret;
@@ -1675,15 +1695,15 @@ static int qmp_ufs_probe(struct udevice *dev)
 	if (!qmp->cfg)
 		return -EINVAL;
 
-	ret = qmp_ufs_clk_init(dev, qmp);
+	ret = qmp_ufs_vreg_init(dev, qmp);
 	if (ret) {
-		dev_err(dev, "failed to get UFS clks\n");
+		dev_err(dev, "UFS PHY supplies are not ready: %d\n", ret);
 		return ret;
 	}
 
-	ret = qmp_ufs_vreg_init(dev, qmp);
+	ret = qmp_ufs_clk_init(dev, qmp);
 	if (ret) {
-		dev_err(dev, "failed to get UFS voltage regulators\n");
+		dev_err(dev, "failed to get UFS clks\n");
 		return ret;
 	}
 

@@ -73,7 +73,8 @@ int button_read_keys(struct input_config *input)
 	struct udevice *button_gpio_devp;
 	struct uclass *uc;
 	int i = 0;
-	u32 code, state, state_changed = 0;
+	int code, state;
+	bool state_changed;
 
 	uclass_id_foreach_dev(UCLASS_BUTTON, button_gpio_devp, uc) {
 		struct button_uc_plat *uc_plat = dev_get_uclass_plat(button_gpio_devp);
@@ -81,16 +82,20 @@ int button_read_keys(struct input_config *input)
 		if (!uc_plat->label)
 			continue;
 		code = button_get_code(button_gpio_devp);
-		if (!code)
+		if (code <= 0)
 			continue;
 
 		state = button_get_state(button_gpio_devp);
-		state_changed = state != priv->old_state[i];
+		if (state < 0) {
+			i++;
+			continue;
+		}
+		state_changed = (u32)state != priv->old_state[i];
 
 		if (state_changed) {
 			debug("%s: %d\n", uc_plat->label, code);
 			priv->old_state[i] = state;
-			input_add_keycode(input, code, state);
+			input_add_keycode(input, code, state == BUTTON_OFF);
 		}
 		i++;
 	}

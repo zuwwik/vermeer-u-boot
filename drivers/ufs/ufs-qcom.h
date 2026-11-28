@@ -137,6 +137,7 @@ struct ufs_qcom_priv {
 	struct udevice *vcc;
 	struct udevice *vccq;
 	struct udevice *vccq2;
+	struct udevice *vdd_hba;
 
 	struct ufs_hw_version hw_ver;
 

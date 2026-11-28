@@ -19,6 +19,7 @@
 #include <dm/device-internal.h>
 #include <malloc.h>
 #include <hexdump.h>
+#include <hang.h>
 #include <phys2bus.h>
 #include <scsi.h>
 #include <ufs.h>
@@ -61,6 +62,8 @@
 
 /* maximum bytes per request */
 #define UFS_MAX_BYTES	(128 * 256 * 1024)
+/* Keep each diagnostic PWM transfer well inside the 1.5-second deadline. */
+#define UFS_PWM_MAX_BYTES	(64 * 1024)
 
 static inline bool ufshcd_is_hba_active(struct ufs_hba *hba);
 static inline void ufshcd_hba_stop(struct ufs_hba *hba);
@@ -176,6 +179,9 @@ static int ufshcd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	unsigned long start = 0;
 	u32 intr_status;
 	u32 enabled_intr_status;
+
+	if (hba->transfer_error)
+		return hba->transfer_error;
 
 	if (!ufshcd_ready_for_uic_cmd(hba)) {
 		dev_err(hba->dev,
@@ -886,11 +892,30 @@ static inline void ufshcd_prepare_utp_nop_upiu(struct ufs_hba *hba)
  * ufshcd_comp_devman_upiu - UFS Protocol Information Unit(UPIU)
  *			     for Device Management Purposes
  */
+static bool ufshcd_read_only_query(u8 opcode, u8 idn)
+{
+	switch (opcode) {
+	case UPIU_QUERY_OPCODE_READ_DESC:
+	case UPIU_QUERY_OPCODE_READ_ATTR:
+	case UPIU_QUERY_OPCODE_READ_FLAG:
+		return true;
+	case UPIU_QUERY_OPCODE_SET_FLAG:
+		return idn == QUERY_FLAG_IDN_FDEVICEINIT;
+	default:
+		return false;
+	}
+}
+
 static int ufshcd_comp_devman_upiu(struct ufs_hba *hba,
 				   enum dev_cmd_type cmd_type)
 {
 	u32 upiu_flags;
 	int ret = 0;
+
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && cmd_type == DEV_CMD_TYPE_QUERY &&
+	    !ufshcd_read_only_query(hba->dev_cmd.query.request.upiu_req.opcode,
+				  hba->dev_cmd.query.request.upiu_req.idn))
+		return -EROFS;
 
 	hba->dev_cmd.type = cmd_type;
 
@@ -909,11 +934,58 @@ static int ufshcd_comp_devman_upiu(struct ufs_hba *hba,
 	return ret;
 }
 
+static int ufshcd_fail_transfer(struct ufs_hba *hba, int error, u32 status)
+{
+	if (hba->transfer_error)
+		return hba->transfer_error;
+
+	hba->transfer_error = error;
+	dev_err(hba->dev,
+		"UFS transfer stopped: %d IS=%08x PA=%08x DL=%08x N=%08x T=%08x DME=%08x\n",
+		error, status,
+		ufshcd_readl(hba, REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER),
+		ufshcd_readl(hba, REG_UIC_ERROR_CODE_DATA_LINK_LAYER),
+		ufshcd_readl(hba, REG_UIC_ERROR_CODE_NETWORK_LAYER),
+		ufshcd_readl(hba, REG_UIC_ERROR_CODE_TRANSPORT_LAYER),
+		ufshcd_readl(hba, REG_UIC_ERROR_CODE_DME));
+	/* Quiesce DMA before the caller can release or reuse its data buffer. */
+	ufshcd_writel(hba, 0, REG_UTP_TRANSFER_REQ_LIST_RUN_STOP);
+	ufshcd_writel(hba, 0, REG_UTP_TASK_REQ_LIST_RUN_STOP);
+	ufshcd_hba_stop(hba);
+	if (ufshcd_readl(hba, REG_CONTROLLER_ENABLE) & CONTROLLER_ENABLE) {
+		dev_err(hba->dev, "Cannot stop UFS DMA; halting instead of reusing memory\n");
+		hang();
+	}
+
+	return error;
+}
+
+int ufshcd_shutdown(struct udevice *dev)
+{
+	struct ufs_hba *hba = dev_get_uclass_priv(dev);
+
+	/* No later request may reuse descriptors once removal has started. */
+	hba->transfer_error = -ESHUTDOWN;
+	ufshcd_writel(hba, 0, REG_INTERRUPT_ENABLE);
+	ufshcd_writel(hba, 0, REG_UTP_TRANSFER_REQ_LIST_RUN_STOP);
+	ufshcd_writel(hba, 0, REG_UTP_TASK_REQ_LIST_RUN_STOP);
+	ufshcd_hba_stop(hba);
+	if (ufshcd_readl(hba, REG_CONTROLLER_ENABLE) & CONTROLLER_ENABLE) {
+		dev_err(dev, "Cannot stop UFS DMA for OS handoff; halting\n");
+		hang();
+	}
+	dev_info(dev, "UFS DMA stopped for OS handoff\n");
+	return 0;
+}
+
 static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag)
 {
 	unsigned long start;
 	u32 intr_status;
 	u32 enabled_intr_status;
+
+	if (hba->transfer_error)
+		return hba->transfer_error;
 
 	ufshcd_writel(hba, 1 << task_tag, REG_UTP_TRANSFER_REQ_DOOR_BELL);
 
@@ -926,21 +998,11 @@ static int ufshcd_send_command(struct ufs_hba *hba, unsigned int task_tag)
 		enabled_intr_status = intr_status & hba->intr_mask;
 		ufshcd_writel(hba, intr_status, REG_INTERRUPT_STATUS);
 
-		if (hba->max_pwr_info.info.pwr_rx != SLOWAUTO_MODE &&
-		    hba->max_pwr_info.info.pwr_tx != SLOWAUTO_MODE) {
-			if (get_timer(start) > QUERY_REQ_TIMEOUT) {
-				dev_err(hba->dev,
-					"Timedout waiting for UTP response\n");
-				return -ETIMEDOUT;
-			}
-		}
+		if (get_timer(start) > QUERY_REQ_TIMEOUT)
+			return ufshcd_fail_transfer(hba, -ETIMEDOUT, intr_status);
 
-		if (enabled_intr_status & UFSHCD_ERROR_MASK) {
-			dev_err(hba->dev, "Error in status:%08x\n",
-				enabled_intr_status);
-
-			return -1;
-		}
+		if (enabled_intr_status & (UFSHCD_ERROR_MASK | UIC_LINK_LOST))
+			return ufshcd_fail_transfer(hba, -EIO, intr_status);
 	} while (!(enabled_intr_status & UTP_TRANSFER_REQ_COMPL));
 
 	return 0;
@@ -1030,6 +1092,9 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba, enum dev_cmd_type cmd_type,
 	int err;
 	int resp;
 
+	if (hba->transfer_error)
+		return hba->transfer_error;
+
 	err = ufshcd_comp_devman_upiu(hba, cmd_type);
 	if (err)
 		return err;
@@ -1041,7 +1106,7 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba, enum dev_cmd_type cmd_type,
 	err = ufshcd_get_tr_ocs(hba);
 	if (err) {
 		dev_err(hba->dev, "Error in OCS:%d\n", err);
-		return -EINVAL;
+		return ufshcd_fail_transfer(hba, -EIO, 0);
 	}
 
 	resp = ufshcd_get_req_rsp(hba->ucd_rsp_ptr);
@@ -1673,6 +1738,30 @@ static void ufs_scsi_copy_sense(struct ufs_hba *hba, struct scsi_cmd *pccb)
 	pccb->sensedatalen = len;
 }
 
+static bool ufshcd_read_only_scsi(const struct scsi_cmd *pccb)
+{
+	if (pccb->dma_dir != DMA_FROM_DEVICE && pccb->dma_dir != DMA_NONE)
+		return false;
+	if (!pccb->cmdlen || pccb->cmdlen > sizeof(pccb->cmd))
+		return false;
+
+	switch (pccb->cmd[0]) {
+	case SCSI_TST_U_RDY:
+	case SCSI_REQ_SENSE:
+	case SCSI_INQUIRY:
+	case SCSI_MODE_SEN6:
+	case SCSI_MODE_SEN10:
+	case SCSI_RD_CAPAC10:
+	case SCSI_READ10:
+	case 0x88: /* SBC READ(16); never accept the old erroneous 0x48. */
+		return true;
+	case SCSI_RD_CAPAC16:
+		return (pccb->cmd[1] & 0x1f) == 0x10;
+	default:
+		return false;
+	}
+}
+
 static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 {
 	struct ufs_hba *hba = dev_get_uclass_priv(scsi_dev->parent);
@@ -1683,13 +1772,20 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 	pccb->status = 0;
 	pccb->sensedatalen = 0;
 
+	if (hba->transfer_error)
+		return hba->transfer_error;
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && !ufshcd_read_only_scsi(pccb))
+		return -EROFS;
+
 	ufshcd_prepare_req_desc_hdr(hba, &upiu_flags, pccb->dma_dir);
 	ufshcd_prepare_utp_scsi_cmd_upiu(hba, pccb, upiu_flags);
 	prepare_prdt_table(hba, pccb);
 
 	ufshcd_cache_flush(pccb->pdata, pccb->datalen);
 
-	ufshcd_send_command(hba, TASK_TAG);
+	result = ufshcd_send_command(hba, TASK_TAG);
+	if (result)
+		return result;
 
 	ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
 
@@ -1724,7 +1820,7 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 		break;
 	default:
 		dev_err(hba->dev, "OCS error from controller = %x\n", ocs);
-		return -EINVAL;
+		return ufshcd_fail_transfer(hba, -EIO, 0);
 	}
 
 	return 0;
@@ -1902,7 +1998,7 @@ enum ufs_ref_clk_freq ufshcd_parse_dev_ref_clk_freq(struct ufs_hba *hba, struct 
 
 static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
 {
-	int err;
+	int err = -EINVAL;
 	struct clk *ref_clk;
 	u32 host_ref_clk_freq;
 	u32 dev_ref_clk_freq;
@@ -1930,8 +2026,19 @@ static int ufshcd_set_dev_ref_clk(struct ufs_hba *hba)
 		goto out;
 	}
 
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY))
+		dev_info(hba->dev, "UFS read-only bRefClkFreq: device=%u host=%u\n",
+			 dev_ref_clk_freq, host_ref_clk_freq);
+
 	if (dev_ref_clk_freq == host_ref_clk_freq)
 		goto out; /* nothing to update */
+
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY)) {
+		dev_err(hba->dev,
+			"bRefClkFreq mismatch: device=%u host=%u; leaving device unchanged\n",
+			dev_ref_clk_freq, host_ref_clk_freq);
+		return -EINVAL;
+	}
 
 	err = ufshcd_query_attr_retry(hba, UPIU_QUERY_OPCODE_WRITE_ATTR,
 				      QUERY_ATTR_IDN_REF_CLK_FREQ, 0, 0, &host_ref_clk_freq);
@@ -1955,6 +2062,7 @@ out:
 static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 {
 	struct ufs_pa_layer_attr *pwr_info = &hba->max_pwr_info.info;
+	int ret;
 
 	if (hba->max_pwr_info.is_valid)
 		return 0;
@@ -1969,10 +2077,14 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 	pwr_info->hs_rate = PA_HS_MODE_B;
 
 	/* Get the connected lane count */
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
 		       &pwr_info->lane_rx);
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
 		       &pwr_info->lane_tx);
+	if (ret)
+		return ret;
 
 	if (!pwr_info->lane_rx || !pwr_info->lane_tx) {
 		dev_err(hba->dev, "%s: invalid connected lanes value. rx=%d, tx=%d\n",
@@ -1985,10 +2097,14 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 	 * If a zero value, it means there is no HSGEAR capability.
 	 * Then, get the maximum gears of PWM speed.
 	 */
-	ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR), &pwr_info->gear_rx);
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR), &pwr_info->gear_rx);
+	if (ret)
+		return ret;
 	if (!pwr_info->gear_rx) {
-		ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
+		ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
 			       &pwr_info->gear_rx);
+		if (ret)
+			return ret;
 		if (!pwr_info->gear_rx) {
 			dev_err(hba->dev, "%s: invalid max pwm rx gear read = %d\n",
 				__func__, pwr_info->gear_rx);
@@ -1997,11 +2113,15 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 		pwr_info->pwr_rx = SLOW_MODE;
 	}
 
-	ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR),
+	ret = ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR),
 			    &pwr_info->gear_tx);
+	if (ret)
+		return ret;
 	if (!pwr_info->gear_tx) {
-		ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
+		ret = ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
 				    &pwr_info->gear_tx);
+		if (ret)
+			return ret;
 		if (!pwr_info->gear_tx) {
 			dev_err(hba->dev, "%s: invalid max pwm tx gear read = %d\n",
 				__func__, pwr_info->gear_tx);
@@ -2010,8 +2130,10 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 		pwr_info->pwr_tx = SLOW_MODE;
 	}
 
-	hba->max_pwr_info.is_valid = true;
-	return ufshcd_ops_get_max_pwr_mode(hba, &hba->max_pwr_info);
+	ret = ufshcd_ops_get_max_pwr_mode(hba, &hba->max_pwr_info);
+	if (!ret)
+		hba->max_pwr_info.is_valid = true;
+	return ret;
 }
 
 static int ufshcd_change_power_mode(struct ufs_hba *hba,
@@ -2037,28 +2159,41 @@ static int ufshcd_change_power_mode(struct ufs_hba *hba,
 	 * - PA_TXGEAR, PA_ACTIVETXDATALANES, PA_TXTERMINATION,
 	 * - PA_HSSERIES
 	 */
-	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_RXGEAR), pwr_mode->gear_rx);
-	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_ACTIVERXDATALANES),
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_RXGEAR), pwr_mode->gear_rx);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_ACTIVERXDATALANES),
 		       pwr_mode->lane_rx);
-	if (pwr_mode->pwr_rx == FASTAUTO_MODE || pwr_mode->pwr_rx == FAST_MODE)
-		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_RXTERMINATION), TRUE);
-	else
-		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_RXTERMINATION), FALSE);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_RXTERMINATION),
+			     pwr_mode->pwr_rx == FASTAUTO_MODE ||
+			     pwr_mode->pwr_rx == FAST_MODE);
+	if (ret)
+		return ret;
 
-	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXGEAR), pwr_mode->gear_tx);
-	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_ACTIVETXDATALANES),
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXGEAR), pwr_mode->gear_tx);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_ACTIVETXDATALANES),
 		       pwr_mode->lane_tx);
-	if (pwr_mode->pwr_tx == FASTAUTO_MODE || pwr_mode->pwr_tx == FAST_MODE)
-		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXTERMINATION), TRUE);
-	else
-		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXTERMINATION), FALSE);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXTERMINATION),
+			     pwr_mode->pwr_tx == FASTAUTO_MODE ||
+			     pwr_mode->pwr_tx == FAST_MODE);
+	if (ret)
+		return ret;
 
 	if (pwr_mode->pwr_rx == FASTAUTO_MODE ||
 	    pwr_mode->pwr_tx == FASTAUTO_MODE ||
 	    pwr_mode->pwr_rx == FAST_MODE ||
-	    pwr_mode->pwr_tx == FAST_MODE)
-		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_HSSERIES),
+	    pwr_mode->pwr_tx == FAST_MODE) {
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_HSSERIES),
 			       pwr_mode->hs_rate);
+		if (ret)
+			return ret;
+	}
 
 	ret = ufshcd_uic_change_pwr_mode(hba, pwr_mode->pwr_rx << 4 |
 					 pwr_mode->pwr_tx);
@@ -2132,6 +2267,8 @@ static int ufshcd_complete_dev_init(struct ufs_hba *hba)
 		dev_err(hba->dev,
 			"%s fDeviceInit was not cleared by the device\n",
 			__func__);
+	if (!err && flag_res)
+		err = -ETIMEDOUT;
 
 out:
 	return err;
@@ -2176,12 +2313,23 @@ static int ufs_start(struct ufs_hba *hba)
 		return ret;
 	}
 
-	ufshcd_set_dev_ref_clk(hba);
+	ret = ufshcd_set_dev_ref_clk(hba);
+	if (ret)
+		return ret;
 
-	if (ufshcd_get_max_pwr_mode(hba)) {
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) &&
+	    !IS_ENABLED(CONFIG_UFS_READ_ONLY_HS)) {
+		dev_info(hba->dev, "Read-only diagnostics: keeping initial PWM link; HS switch disabled\n");
+		ufshcd_print_pwr_info(hba);
+		return 0;
+	}
+
+	ret = ufshcd_get_max_pwr_mode(hba);
+	if (ret) {
 		dev_err(hba->dev,
 			"%s: Failed getting max supported power mode\n",
 			__func__);
+		return ret;
 	} else {
 		ret = ufshcd_change_power_mode(hba, &hba->max_pwr_info.info);
 		if (ret) {
@@ -2198,6 +2346,21 @@ static int ufs_start(struct ufs_hba *hba)
 	return 0;
 }
 
+static int ufshcd_setup_scsi(struct udevice *ufs_dev, struct scsi_plat *scsi_plat)
+{
+	u32 max_luns = dev_read_u32_default(ufs_dev, "u-boot,ufs-max-luns",
+					   UFS_MAX_LUNS);
+
+	if (!max_luns || max_luns > UFS_MAX_LUNS)
+		return -EINVAL;
+
+	scsi_plat->max_id = UFSHCD_MAX_ID;
+	scsi_plat->max_lun = max_luns;
+	scsi_plat->max_bytes_per_req = IS_ENABLED(CONFIG_UFS_READ_ONLY) ?
+		UFS_PWM_MAX_BYTES : UFS_MAX_BYTES;
+	return 0;
+}
+
 int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 {
 	struct ufs_hba *hba = dev_get_uclass_priv(ufs_dev);
@@ -2211,9 +2374,9 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 		return -ENODEV;
 
 	scsi_plat = dev_get_uclass_plat(scsi_dev);
-	scsi_plat->max_id = UFSHCD_MAX_ID;
-	scsi_plat->max_lun = UFS_MAX_LUNS;
-	scsi_plat->max_bytes_per_req = UFS_MAX_BYTES;
+	err = ufshcd_setup_scsi(ufs_dev, scsi_plat);
+	if (err)
+		return err;
 
 	hba->dev = ufs_dev;
 	hba->ops = hba_ops;
@@ -2239,6 +2402,12 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	hba->capabilities = ufshcd_readl(hba, REG_CONTROLLER_CAPABILITIES);
 	if (hba->quirks & UFSHCD_QUIRK_BROKEN_64BIT_ADDRESS)
 		hba->capabilities &= ~MASK_64_ADDRESSING_SUPPORT;
+	/* Diagnostic buffers may live above 4 GiB; never truncate DMA addresses. */
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && sizeof(phys_addr_t) > 4 &&
+	    !(hba->capabilities & MASK_64_ADDRESSING_SUPPORT)) {
+		dev_err(hba->dev, "Read-only diagnostics require 64-bit DMA on this build\n");
+		return -EOPNOTSUPP;
+	}
 
 	/* Get UFS version supported by the controller */
 	hba->version = ufshcd_get_ufs_version(hba);
@@ -2248,9 +2417,11 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	    hba->version != UFSHCI_VERSION_21 &&
 	    hba->version != UFSHCI_VERSION_30 &&
 	    hba->version != UFSHCI_VERSION_31 &&
-	    hba->version != UFSHCI_VERSION_40)
+	    hba->version != UFSHCI_VERSION_40) {
 		dev_err(hba->dev, "invalid UFS version 0x%x\n",
 			hba->version);
+		return -EINVAL;
+	}
 
 	/* Get Interrupt bit mask per version */
 	hba->intr_mask = ufshcd_get_intr_mask(hba);
@@ -2286,12 +2457,16 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	err = ufshcd_hba_enable(hba);
 	if (err) {
 		dev_err(hba->dev, "Host controller enable failed\n");
+		ufshcd_shutdown(ufs_dev);
 		return err;
 	}
 
 	err = ufs_start(hba);
-	if (err)
+	if (err) {
+		/* The failed probe will release its DMA descriptors. */
+		ufshcd_shutdown(ufs_dev);
 		return err;
+	}
 
 	return 0;
 }
@@ -2339,6 +2514,8 @@ int ufs_probe(void)
 		ret = uclass_get_device(UCLASS_UFS, i, &dev);
 		if (ret == -ENODEV)
 			break;
+		if (ret)
+			return ret;
 	}
 
 	return 0;

@@ -20,6 +20,15 @@ int ufs_probe(void);
  */
 int ufs_probe_dev(int index);
 
+/**
+ * ufshcd_shutdown() - stop controller DMA before OS handoff or removal
+ * @dev: active UFS host controller
+ *
+ * Refuses to return if the controller cannot be stopped safely.
+ * Return: 0 once DMA has been quiesced
+ */
+int ufshcd_shutdown(struct udevice *dev);
+
 #define UFS_RPMB_CID_SIZE	16
 #define UFS_RPMB_NUM_REGIONS	4
 

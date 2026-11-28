@@ -83,8 +83,15 @@ static const struct legacy_img_hdr *image_get_fdt(ulong fdt_addr)
  */
 static void boot_fdt_handle_region(u64 addr, u64 size, u32 flags, bool free)
 {
+	struct alist *memory = &lmb_get()->available_mem;
+	struct lmb_region *banks = memory->data;
+	u64 first, last, end;
+	unsigned int i;
 	long ret;
 	phys_addr_t rsv_addr;
+
+	if (!size || size - 1 > U64_MAX - addr)
+		return;
 
 	/*
 	 * LMB already reserves all memory above ram_top so that nothing is
@@ -105,21 +112,31 @@ static void boot_fdt_handle_region(u64 addr, u64 size, u32 flags, bool free)
 		size = min(size, ram_top - addr);
 	}
 
-	rsv_addr = (phys_addr_t)addr;
-	if (free)
-		ret = lmb_free(rsv_addr, size, flags);
-	else
-		ret = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &rsv_addr, size,
-				    flags);
+	/* Firmware reservations can extend beyond a usable bank or cross holes.
+	 * LMB allocations require a single bank: reserve every RAM intersection,
+	 * otherwise a partially overlapping firmware region is left allocatable.
+	 */
+	end = addr + size - 1;
+	for (i = 0; i < memory->count; i++) {
+		if (!banks[i].size)
+			continue;
+		first = max(addr, (u64)banks[i].base);
+		last = min(end, (u64)(banks[i].base + banks[i].size - 1));
+		if (first > last)
+			continue;
 
-	if (!ret || ret == -EFAULT) {
-		debug("   %s fdt memory region%s: addr=%llx size=%llx flags=%x ret=%ld\n",
-		      free ? "free" : "reserve", ret ? " failed" : "",
-		      (unsigned long long)addr, (unsigned long long)size, flags, ret);
-	} else {
-		printf("ERROR: %s fdt memory region failed (addr=%llx size=%llx flags=%x): %ld\n",
-		       free ? "freeing" : "reserving", (unsigned long long)addr,
-		       (unsigned long long)size, flags, ret);
+		rsv_addr = first;
+		if (free)
+			ret = lmb_free(rsv_addr, last - first + 1, flags);
+		else
+			ret = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &rsv_addr,
+					    last - first + 1, flags);
+
+		if (ret && ret != -EFAULT)
+			printf("ERROR: %s fdt memory region failed (addr=%llx size=%llx flags=%x): %ld\n",
+			       free ? "freeing" : "reserving",
+			       (unsigned long long)first,
+			       (unsigned long long)(last - first + 1), flags, ret);
 	}
 }
 

@@ -98,19 +98,11 @@ int board_fdt_blob_setup(void **fdtp)
 		panic("Internal FDT is invalid and no external FDT was provided! (fdt=%#llx)\n",
 		      (phys_addr_t)external_fdt);
 
-	/* Prefer memory information from internal DT if it's present */
-	if (internal_valid)
-		ret = qcom_parse_memory(internal_fdt, true);
-
-	if (ret < 0 && external_valid) {
-		/* No internal FDT or it lacks a proper /memory node.
-		 * The previous bootloader handed us something, let's try that.
-		 */
-		if (internal_valid)
-			debug("No memory info in internal FDT, falling back to external\n");
-
+	/* Prefer the usable memory map supplied by the running firmware. */
+	if (external_valid)
 		ret = qcom_parse_memory(external_fdt, false);
-	}
+	if (ret < 0 && internal_valid)
+		ret = qcom_parse_memory(internal_fdt, true);
 
 	if (ret < 0)
 		panic("No valid memory ranges found!\n");
@@ -454,7 +446,7 @@ int board_late_init(void)
 
 	qcom_show_boot_context();
 
-	if (IS_ENABLED(CONFIG_SCSI)) {
+	if (IS_ENABLED(CONFIG_QCOM_SCSI_SCAN_EARLY)) {
 		/* Scan for SCSI devices */
 		ret = scsi_scan_new(false);
 		if (ret)

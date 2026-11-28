@@ -63,8 +63,16 @@
 			no-map;
 		};
 
-		cont_splash: splash@b8000000 {
+		/* Preserve the existing display handoff and framebuffer reservation. */
+		cont_splash: splash_region@b8000000 {
 			reg = <0 0xb8000000 0 0x2b00000>;
+			label = "cont_splash_region";
+			no-map;
+		};
+
+		/* Same firmware LPI reservation as the working Linux DT. */
+		llcc_lpi_mem: llcc-lpi-region@ff800000 {
+			reg = <0 0xff800000 0 0x600000>;
 			no-map;
 		};
 	};
@@ -207,7 +215,15 @@
 	status = "okay";
 };
 
+&tlmm {
+	gpio-reserved-ranges = <32 8>;
+};
+
 &ufs_mem_hc {
+	limit-hs-gear = <1>;
+	u-boot,ufs-max-luns = <6>;
+	u-boot,ufs-supply-init;
+	u-boot,keep-firmware-interconnect;
 	assigned-clocks = <&gcc GCC_UFS_PHY_AXI_CLK>,
 			  <&gcc GCC_UFS_PHY_UNIPRO_CORE_CLK>,
 			  <&gcc GCC_UFS_PHY_PHY_AUX_CLK>;
@@ -225,6 +241,7 @@
 };
 
 &ufs_mem_phy {
+	u-boot,ufs-supply-init;
 	vdda-phy-supply = <&vreg_l1d_0p9>;
 	vdda-pll-supply = <&vreg_l3e_1p2>;
 	status = "okay";

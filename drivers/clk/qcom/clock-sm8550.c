@@ -91,12 +91,15 @@ static ulong sm8550_set_rate(struct clk *clk, ulong rate)
 	case GCC_UFS_PHY_AXI_CLK:
 	case GCC_UFS_PHY_AXI_CLK_SRC:
 		freq = qcom_find_freq(ftbl_gcc_ufs_phy_axi_clk_src, rate);
-		clk_rcg_set_rate(priv->base, 0x77030, freq->pre_div, freq->src);
+		/* F() encodes the divider; this helper takes an integer divisor. */
+		clk_rcg_set_rate(priv->base, 0x77030,
+				 (freq->pre_div + 1) / 2, freq->src);
 		return freq->freq;
 	case GCC_UFS_PHY_UNIPRO_CORE_CLK:
 	case GCC_UFS_PHY_UNIPRO_CORE_CLK_SRC:
 		freq = qcom_find_freq(ftbl_gcc_ufs_phy_unipro_core_clk_src, rate);
-		clk_rcg_set_rate(priv->base, 0x77098, freq->pre_div, freq->src);
+		clk_rcg_set_rate(priv->base, 0x77098,
+				 (freq->pre_div + 1) / 2, freq->src);
 		return freq->freq;
 	case GCC_UFS_PHY_PHY_AUX_CLK:
 	case GCC_UFS_PHY_PHY_AUX_CLK_SRC:
@@ -151,6 +154,7 @@ static const struct gate_clk sm8550_clks[] = {
 	GATE_CLK(GCC_AGGRE_UFS_PHY_AXI_CLK,		0x770e4, BIT(0)),
 	GATE_CLK(GCC_AGGRE_UFS_PHY_AXI_HW_CTL_CLK,	0x770e4, BIT(1)),
 	GATE_CLK(GCC_AGGRE_USB3_PRIM_AXI_CLK,		0x3908c, BIT(0)),
+	GATE_CLK_POLLED(GCC_CFG_NOC_USB3_PRIM_AXI_CLK,	0x39088, BIT(0), 0x39088),
 	GATE_CLK(GCC_CNOC_PCIE_SF_AXI_CLK,		0x52008, BIT(6)),
 	GATE_CLK(GCC_DDRSS_GPU_AXI_CLK,			0x71154, BIT(0)),
 	GATE_CLK(GCC_DDRSS_PCIE_SF_QTB_CLK,		0x52000, BIT(19)),
@@ -357,7 +361,14 @@ static int tcsrcc_sm8550_clk_enable(struct clk *clk)
 
 static ulong tcsrcc_sm8550_clk_get_rate(struct clk *clk)
 {
-	return TCXO_RATE;
+	struct clk parent;
+	int ret;
+
+	ret = clk_get_by_index(clk->dev, 0, &parent);
+	if (ret)
+		return ret;
+
+	return clk_get_rate(&parent);
 }
 
 static int tcsrcc_sm8550_clk_probe(struct udevice *dev)

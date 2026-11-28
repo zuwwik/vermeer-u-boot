@@ -79,10 +79,14 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--kernel", type=Path, help="Working Linux Image.gz")
     parser.add_argument("--linux-dtb", type=Path, help="Full Linux Vermeer DTB")
-    parser.add_argument("--root-device", default="/dev/sda30")
+    parser.add_argument("--root-device", help="Explicit root= value for the supplied Linux rootfs")
     args = parser.parse_args()
     if bool(args.kernel) != bool(args.linux_dtb):
         parser.error("--kernel and --linux-dtb must be supplied together")
+    if args.kernel and not args.root_device:
+        parser.error("--root-device is required with --kernel; do not assume an old partition number")
+    if args.root_device and any(c.isspace() or c in "\"'${};" for c in args.root_device):
+        parser.error("--root-device must be a single root= value")
     output, dist = args.output.resolve(), args.dist.resolve()
     if dist.exists() and any(dist.iterdir()):
         parser.error("--dist must be empty; preserve previous builds separately")
@@ -92,6 +96,10 @@ def main():
     make = ["make", "-C", ROOT, f"O={output}",
             f"CROSS_COMPILE={args.cross_compile}"]
     run(make + ["xiaomi_vermeer_defconfig"])
+    config = (output / ".config").read_text()
+    for required in ("UFS", "UFS_QCOM", "UFS_READ_ONLY", "UFS_READ_ONLY_HS", "HASH_VERIFY"):
+        if f"\nCONFIG_{required}=y\n" not in config:
+            raise ValueError(f"Missing required board configuration: {required}")
     run(make + [f"-j{args.jobs}"])
     dist.mkdir(parents=True, exist_ok=True)
 
@@ -115,34 +123,54 @@ def main():
                       "--dtb", tree, "--vendor_boot", destination])
         check_vendor(destination, Path(tree).read_bytes())
 
-    # The self-contained image can be tried without replacing vendor_boot.
-    boot_image(dist / "u-boot.bin.gz", dist / "boot.img", "console=tty0")
-    boot_image(dist / "u-boot-nodtb.bin.gz", dist / "boot-external-dtb.img",
+    # Use one control DT supplied through vendor_boot, so ABL can update it.
+    # An embedded DT is an alternative for diagnosis, not the default pair.
+    boot_image(dist / "u-boot.bin.gz", dist / "boot-embedded-dtb.img", "console=tty0")
+    boot_image(dist / "u-boot-nodtb.bin.gz", dist / "boot_b.img",
                "console=tty0")
-    vendor_image(dtb, dist / "vendor_boot.img")
+    vendor_image(dtb, dist / "vendor_boot_b.img")
 
     if args.kernel:
         kernel = args.kernel.resolve(strict=True)
         linux_dtb = args.linux_dtb.resolve(strict=True)
-        check_arm64(gzip.decompress(kernel.read_bytes()))
+        image = gzip.decompress(kernel.read_bytes())
+        check_arm64(image)
+        if len(kernel.read_bytes()) > 0x8000000 or len(image) > 0x4000000:
+            raise ValueError("Linux image exceeds the allocated load/decompression buffers")
+        if linux_dtb.stat().st_size > 0x1f0000:
+            raise ValueError("Linux DTB leaves insufficient space for runtime fixups")
         # Keep the full Linux DT separate from the U-Boot control DT.
         boot = dist / "linux-rootfs/boot"
         (boot / "extlinux").mkdir(parents=True)
-        (boot / "dtbs/qcom").mkdir(parents=True)
-        shutil.copyfile(kernel, boot / "Image.gz")
-        shutil.copyfile(linux_dtb, boot / "dtbs/qcom/sm8550-xiaomi-vermeer.dtb")
+        (boot / "vermeer").mkdir(parents=True)
+        shutil.copyfile(kernel, boot / "vermeer/Image.gz")
+        shutil.copyfile(linux_dtb, boot / "vermeer/sm8550-xiaomi-vermeer.dtb")
         cmdline = LINUX_ARGS.format(root=args.root_device)
         (boot / "extlinux/extlinux.conf").write_text(
             "DEFAULT linux\nTIMEOUT 30\n\nLABEL linux\n"
             "  MENU LABEL Vermeer Linux\n"
-            "  LINUX /boot/Image.gz\n"
-            "  FDT /boot/dtbs/qcom/sm8550-xiaomi-vermeer.dtb\n"
+            "  LINUX /boot/vermeer/Image.gz\n"
+            "  FDT /boot/vermeer/sm8550-xiaomi-vermeer.dtb\n"
             f"  APPEND {cmdline}\n")
         restore = dist / "restore-linux"
         restore.mkdir()
         boot_image(kernel, restore / "boot.img",
                    f"console=ttyGS0 console=tty0 root={args.root_device} rootwait rw bootconfig")
         vendor_image(linux_dtb, restore / "vendor_boot.img")
+
+        esp = dist / "esp/EFI/vermeer"
+        (esp / "linux").mkdir(parents=True)
+        shutil.copyfile(kernel, esp / "linux/Image.gz")
+        shutil.copyfile(linux_dtb, esp / "linux/sm8550-xiaomi-vermeer.dtb")
+        kernel_hash = hashlib.sha256(kernel.read_bytes()).hexdigest()
+        dtb_hash = hashlib.sha256(linux_dtb.read_bytes()).hexdigest()
+        # This kernel mounts the root filesystem directly, without an initrd.
+        linux_args = cmdline.removesuffix(" bootconfig")
+        (esp / "boot.env").write_text(
+            "vermeer_config_version=1\n"
+            f"linux_args={linux_args}\n"
+            f"linux_kernel_sha256={kernel_hash}\n"
+            f"linux_dtb_sha256={dtb_hash}\n")
 
     def capture(command):
         return subprocess.check_output(command, cwd=ROOT, text=True).strip()
@@ -154,16 +182,37 @@ def main():
         "compiler": capture([args.cross_compile + "gcc", "-dumpfullversion"]),
         "mkbootimg_sha256": hashlib.sha256(mkbootimg.read_bytes()).hexdigest(),
         "boot_header_version": 4, "page_size": PAGE,
+        "installation_slot": "b",
+        "boot_image": "boot_b.img", "vendor_boot_image": "vendor_boot_b.img",
+        "control_dtb_sha256": hashlib.sha256(dtb.read_bytes()).hexdigest(),
+        "linux_kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest() if args.kernel else None,
+        "linux_dtb_sha256": hashlib.sha256(linux_dtb.read_bytes()).hexdigest() if args.kernel else None,
         "hardware_validated": False,
+        "ufs_read_only_policy": True,
+        "ufs_link_policy": "hs-g1-one-lane",
+        "ufs_max_transfer_bytes": 65536,
+        "ufs_supply_policy": "prepare-from-dt",
+        "automatic_storage_boot": True,
+        "linux_menu": True,
+        "ufs_max_luns": 6,
+        "root_device": args.root_device,
     }
     (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if args.kernel:
+        payload_manifest = {
+            "format_version": 1,
+            "linux_kernel_sha256": manifest["linux_kernel_sha256"],
+            "linux_dtb_sha256": manifest["linux_dtb_sha256"],
+            "root_device": args.root_device,
+        }
+        (esp / "manifest.json").write_text(json.dumps(payload_manifest, indent=2) + "\n")
     sums = []
     for path in sorted(dist.rglob("*")):
         if path.is_file():
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             sums.append(f"{digest}  {path.relative_to(dist)}\n")
     (dist / "SHA256SUMS").write_text("".join(sums))
-    print(f"Validated Android v4 images written to {dist}")
+    print(f"Validated ABL v4 boot images written to {dist}")
 
 
 if __name__ == "__main__":

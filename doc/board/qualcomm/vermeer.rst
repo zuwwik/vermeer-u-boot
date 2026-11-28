@@ -3,144 +3,95 @@
 Xiaomi Redmi K70 / POCO F6 Pro (Vermeer)
 =======================================
 
-This target chainloads U-Boot from the stock Qualcomm ABL using an Android
-boot image. XBL, ABL, TrustZone and the partition table are not replaced.
-The bootloader must already be unlocked.
+This target runs U-Boot after the stock Qualcomm ABL and loads Linux from
+UFS. It supports the inherited 1440 x 3200 framebuffer, volume/power keys,
+USB 2.0 Fastboot and a USB ACM console. The bootloader must be unlocked.
 
-This installation uses slot B for Linux. All installation and restore
-commands below explicitly address ``boot_b`` and ``vendor_boot_b``.
+Storage and power
+-----------------
 
-The initial port provides:
+The board uses read-only UFS with HS-G1, Rate B, one lane and requests of
+at most 64 KiB. Six normal LUNs are exposed. Persistent UFS configuration
+writes, including changes to bRefClkFreq, are rejected. The device's
+reference clock must match the 38.4 MHz host clock before entering HS mode.
 
-* ABL's 1440 x 3200 simple framebuffer and a volume/power button menu.
-* SM8550 UFS, its reset GPIO and board-specific RPMh power supplies.
-* USB 2.0 device mode, the SNPS PHY and PM8550B eUSB2 repeater.
-* Optional USB ACM console and RAM-only fastboot diagnostics.
-* Standard extlinux boot from the Linux root filesystem on UFS.
-* PSCI reset and poweroff.
+``u-boot,ufs-supply-init`` enables initialization within the board DT's
+regulator limits. ``u-boot,keep-firmware-interconnect`` preserves ABL's
+interconnect votes: this target does not use another SoC's interconnect
+provider. Controller DMA is stopped before Linux starts; the PHY power
+domain remains enabled for the kernel to reinitialize.
 
-This is a bring-up target. Host compilation, image-format checks and mocked
-PHY failure tests do not establish that it boots on hardware. Display,
-USB enumeration, UFS access and the Linux handoff need a device test.
+The usable RAM map comes from ABL. Firmware reserved-memory regions are
+excluded from the allocator even when they cross a hole between RAM banks.
+The U-Boot control tree and the Linux device tree are separate files.
 
 Building
 --------
 
-The upstream base for this port is U-Boot 2027.01-rc1, commit
-``feb8913982e4462c01fd914271f92254a25dc101``.
-
-Build tools include an AArch64 GCC toolchain, make, bison, flex, Python 3,
-OpenSSL and GnuTLS development files. The device tree compiler and mkimage
-are built by U-Boot. Python/SWIG DT bindings are not required by this target.
+Use an AArch64 GCC toolchain, make, bison, flex, Python 3, and the OpenSSL
+and GnuTLS development libraries. The packaging tool requires AOSP's
+``system/tools/mkbootimg`` with boot header version 4 support.
 
 ::
 
     make O=output-vermeer CROSS_COMPILE=aarch64-linux-gnu- xiaomi_vermeer_defconfig
     make O=output-vermeer CROSS_COMPILE=aarch64-linux-gnu- -j8
-    python3 tools/vermeer/selftest.py
 
-For Android v4 packaging, use AOSP ``system/tools/mkbootimg``. The packaging
-script checks the actual v4 header sizes, page boundaries and payloads;
-an older tool that only writes a v4 version number into a v3 header is
-rejected. A reference revision is
-``d2bb0af5ba6d3198a3e99529c97eda1be0b5a093``.
+To build and package the loader and an existing Linux kernel::
 
-::
-
-    git clone https://android.googlesource.com/platform/system/tools/mkbootimg
-    git -C mkbootimg checkout d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
     python3 tools/vermeer/build.py \
-        --mkbootimg mkbootimg/mkbootimg.py \
-        --kernel /path/to/working/Image.gz \
-        --linux-dtb /path/to/working/sm8550-xiaomi-vermeer.dtb
+        --output output-vermeer --dist dist-vermeer \
+        --mkbootimg /path/to/mkbootimg.py \
+        --kernel /path/to/Image.gz \
+        --linux-dtb /path/to/sm8550-xiaomi-vermeer.dtb \
+        --root-device PARTUUID=<linux-root-partition-uuid>
 
-``--dist`` selects an empty output directory. The default is
-``dist-vermeer``. Kernel/DTB arguments are optional, but must be supplied
-together to generate the Linux rootfs files and direct-Linux restore images.
-The kernel must match the modules already installed on the phone.
+``--dist`` must name an empty directory. The kernel and full Linux DTB must
+match the modules and hardware support installed in the root filesystem.
+The supplied kernel must support mounting its root filesystem directly;
+this configuration does not load an initramfs.
 
-Trying U-Boot
--------------
+Boot files
+----------
 
-``boot.img`` contains gzipped ``u-boot.bin``, including the U-Boot control
-DTB. This allows a temporary test with the stock fastboot implementation:
+Copy the contents of ``dist-vermeer/esp`` to the FAT partition named
+``esp``. The resulting files are::
 
-::
+    /EFI/vermeer/boot.env
+    /EFI/vermeer/manifest.json
+    /EFI/vermeer/linux/Image.gz
+    /EFI/vermeer/linux/sm8550-xiaomi-vermeer.dtb
 
-    fastboot getvar current-slot
-    fastboot set_active b
-    fastboot boot dist-vermeer/boot.img
+U-Boot locates this partition by its GPT name on LUN 0. It imports only the
+Linux configuration fields, checks the configuration version and verifies
+both payloads with SHA-256 before booting. File reads are bounded by the
+allocated buffers. The root partition is specified explicitly in boot.env;
+it does not depend on a fixed Linux device number.
 
-This command does not install U-Boot. The built-in DT uses the Qualcomm
-SMEM RAM partition table. If this path fails, the separate-DTB alternative
-uses ``boot-external-dtb.img`` with the generated ``vendor_boot.img``. The
-latter must be provided by ABL and is a separate installation path, not a
-prerequisite for the first temporary test.
+The menu boots Linux after 30 seconds. Volume keys move the selection and
+the power key selects it. Holding Volume Down during startup opens the menu
+without a countdown. Fastboot, USB console, shell, board information, reset
+and poweroff are available from the same menu.
 
-The U-Boot control DT is deliberately limited to bootloader hardware. It
-must not replace the complete Linux DTB used for cameras, audio, modem,
-fingerprint and other peripherals.
+The USB console waits for a host serial connection. It exposes the U-Boot
+shell through a CDC ACM serial port at 115200 baud. Fastboot supports RAM
+downloads and diagnostic commands; it is not a UFS flashing backend.
 
-Without a valid extlinux configuration the boot attempt falls back to the
-menu. Hold Volume Down during startup to enter it directly. Use volume
-keys to move and Power to select. The USB console is opt-in because its
-upstream ACM implementation waits for the host to open the port. Normal
-Linux boot does not depend on a cable or an open terminal.
+Trying and installing
+---------------------
 
-For the console, select ``USB console`` and connect on the host:
+Use the stock Fastboot implementation for a temporary boot::
 
-::
+    fastboot boot dist-vermeer/boot-embedded-dtb.img
 
-    picocom -b 115200 --imap lfcrlf /dev/ttyACM0
+This file contains U-Boot and its control DTB. A split installation is also
+packaged as ``boot_b.img`` and ``vendor_boot_b.img``. Keep verified backups
+of both existing partitions before replacing them.
 
-In U-Boot fastboot mode, ``fastboot oem log`` retrieves the console buffer.
-``fastboot oem run`` can execute diagnostic U-Boot commands. Storage flashing
-is disabled in this build; U-Boot's upstream fastboot backend does not
-support UFS flashing. This restriction does not apply to ABL's fastboot.
+The installation target is B. This loader does not switch slots or modify
+boot-control metadata. For persistent installation, the firmware must
+consider B bootable and successful; otherwise ABL's retry policy can select
+its fallback slot. Confirm the active slot and its metadata before installing.
 
-Linux boot files
-----------------
-
-The generated ``linux-rootfs/boot`` contains the supplied kernel, the full
-Linux DTB and ``extlinux/extlinux.conf``. Copy its contents into ``/boot``
-on the phone's Linux root filesystem, preserving any existing files first.
-The default kernel command line uses ``root=/dev/sda30``; change it using
-``--root-device`` when packaging for a different partition layout.
-
-The control DT uses 150 MHz UFS AXI/UniPro clocks. The full Linux DT retains
-the operating points from the supplied kernel build.
-
-Installing and restoring
------------------------
-
-Only after a successful temporary boot and Linux handoff, the same image
-can be installed with ``fastboot flash boot_b dist-vermeer/boot.img``.
-The self-contained image includes its control DTB and does not require
-replacing ``vendor_boot_b``.
-
-The alternative external-DTB installation uses both
-``boot-external-dtb.img`` as ``boot_b`` and ``vendor_boot.img`` as
-``vendor_boot_b``. Install this matching pair from ABL fastboot:
-
-::
-
-    fastboot flash boot_b dist-vermeer/boot-external-dtb.img
-    fastboot flash vendor_boot_b dist-vermeer/vendor_boot.img
-    fastboot set_active b
-    fastboot reboot
-
-The full Linux DTB is loaded separately from ``/boot`` by extlinux.
-Keep the known-working direct-Linux pair available when testing the port.
-
-When kernel inputs were supplied, ``restore-linux/boot.img`` and
-``restore-linux/vendor_boot.img`` reproduce the direct Linux boot path:
-
-::
-
-    fastboot flash boot_b dist-vermeer/restore-linux/boot.img
-    fastboot flash vendor_boot_b dist-vermeer/restore-linux/vendor_boot.img
-    fastboot set_active b
-    fastboot reboot
-
-These restore images contain the supplied Linux kernel/DTB, not an Android
-firmware backup. They do not change the Linux root filesystem or modules.
+``restore-linux`` contains direct Linux boot images made from the supplied
+kernel and Linux DTB. They are independent of the loader's control tree.

@@ -233,11 +233,12 @@ static int rpmh_regulator_vrm_get_voltage(struct udevice *rdev, int *uV)
 	else
 		dev_err(vreg->dev, "failed to read VOLTAGE ret = %d\n", ret);
 
-	if (!_uV || (_uV >= min_uV && _uV <= max_uV))
-		*uV = _uV;
-	else
-		dev_info(vreg->dev, "read voltage %d is out-of-range[%d:%d]\n",
-			 _uV, min_uV, max_uV);
+	if (_uV && (_uV < min_uV || _uV > max_uV)) {
+		dev_err(vreg->dev, "read voltage %d is out-of-range[%d:%d]\n",
+			_uV, min_uV, max_uV);
+		return -ERANGE;
+	}
+	*uV = _uV;
 
 	return ret;
 }
@@ -290,8 +291,11 @@ static int rpmh_regulator_vrm_get_value(struct udevice *rdev)
 
 	if (vreg->uv < 0) {
 		ret = rpmh_regulator_vrm_get_voltage(rdev, &uV);
-		if (!ret && uV != 0)
-			vreg->uv = uV;
+		if (ret)
+			return ret;
+		if (!uV)
+			return -ENODATA;
+		vreg->uv = uV;
 	}
 
 	return vreg->uv;
@@ -359,6 +363,8 @@ static int rpmh_regulator_is_enabled(struct udevice *rdev)
 			.addr = vreg->addr + RPMH_REGULATOR_REG_ENABLE,
 		};
 		ret = rpmh_regulator_read_data(vreg, &cmd);
+		if (ret)
+			return ret;
 		/*
 		 * Don't override if disabled since we will also vote the right voltage
 		 * while enabling
@@ -1045,10 +1051,15 @@ static int rpmh_regulator_probe(struct udevice *dev)
 
 	strlcpy(name, init_data->supply_name, sizeof(name));
 	strlcat(name, "-supply", sizeof(name));
-	ret = device_get_supply_regulator(dev->parent, name, &priv->supply);
-	if (ret)
-		dev_warn(dev, "Failed to get supply regulator %s for %s: %d\n",
-		       init_data->supply_name, dev->name, ret);
+	priv->supply = NULL;
+	/* Input supplies are optional in the RPMh regulator binding. */
+	if (dev_read_prop(dev->parent, name, NULL)) {
+		ret = device_get_supply_regulator(dev->parent, name, &priv->supply);
+		if (ret) {
+			dev_err(dev, "Failed to get supply regulator %s: %d\n", name, ret);
+			return ret;
+		}
+	}
 
 	priv->hw_data = init_data->hw_data;
 	priv->enabled = -EINVAL;

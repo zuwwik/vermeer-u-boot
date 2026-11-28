@@ -17,6 +17,8 @@
 #include <asm/gpio.h>
 #include <interconnect.h>
 #include <power/regulator.h>
+#include <power/ufs-supplies.h>
+#include <ufs.h>
 
 #include <linux/bitops.h>
 #include <linux/delay.h>
@@ -117,9 +119,11 @@ static int ufs_qcom_reset(struct ufs_hba *hba)
 	udelay(210);
 
 	ret = reset_deassert(&priv->core_reset);
-	if (ret)
+	if (ret) {
 		dev_err(hba->dev, "%s: core_reset deassert failed, err = %d\n",
 			__func__, ret);
+		return ret;
+	}
 
 	udelay(1100);
 
@@ -176,6 +180,8 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
 {
 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
+	u32 max_gear = UFS_HS_G3;
+	u32 limit;
 
 	/*
 	 * TOFIX: v4 controllers *should* be able to support HS Gear 4
@@ -183,10 +189,18 @@ static u32 ufs_qcom_get_hs_gear(struct ufs_hba *hba)
 	 * only enable HS Gear > 3 for Controlers major version 5 and later.
 	 */
 	if (priv->hw_ver.major > 0x4)
-		return UFS_QCOM_MAX_GEAR(ufshcd_readl(hba, REG_UFS_PARAM0));
+		max_gear = UFS_QCOM_MAX_GEAR(ufshcd_readl(hba, REG_UFS_PARAM0));
 
-	/* Default is HS-G3 */
-	return UFS_HS_G3;
+	limit = dev_read_u32_default(hba->dev, "limit-hs-gear", max_gear);
+	if (limit && limit <= 6)
+		max_gear = min(max_gear, limit);
+	else
+		dev_warn(hba->dev, "Ignoring invalid HS gear limit %u\n", limit);
+
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY_HS))
+		max_gear = min(max_gear, (u32)1);
+
+	return max_gear;
 }
 
 static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
@@ -195,9 +209,22 @@ static int ufs_get_max_pwr_mode(struct ufs_hba *hba,
 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
 	u32 max_gear = ufs_qcom_get_hs_gear(hba);
 
+	if (!max_gear)
+		return -EINVAL;
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY_HS) &&
+	    ((max_pwr_info->info.pwr_rx != FAST_MODE &&
+	      max_pwr_info->info.pwr_rx != FASTAUTO_MODE) ||
+	     (max_pwr_info->info.pwr_tx != FAST_MODE &&
+	      max_pwr_info->info.pwr_tx != FASTAUTO_MODE)))
+		return -EOPNOTSUPP;
+
 	max_pwr_info->info.gear_rx = min(max_pwr_info->info.gear_rx, max_gear);
 	/* Qualcomm UFS only support symmetric Gear */
 	max_pwr_info->info.gear_tx = max_pwr_info->info.gear_rx;
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY_HS)) {
+		max_pwr_info->info.lane_rx = 1;
+		max_pwr_info->info.lane_tx = 1;
+	}
 
 	if (priv->hw_ver.major >= 0x4 && max_pwr_info->info.gear_rx > UFS_HS_G3)
 		ufshcd_dme_set(hba,
@@ -218,8 +245,7 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
 	/* Reset UFS Host Controller and PHY */
 	ret = ufs_qcom_reset(hba);
 	if (ret)
-		dev_warn(hba->dev, "%s: host reset returned %d\n",
-			 __func__, ret);
+		return ret;
 
 	/* get phy */
 	ret = generic_phy_get_by_name(hba->dev, "ufsphy", &phy);
@@ -280,7 +306,9 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
 
 	switch (status) {
 	case PRE_CHANGE:
-		ufs_qcom_power_up_sequence(hba);
+		err = ufs_qcom_power_up_sequence(hba);
+		if (err)
+			return err;
 		/*
 		 * The PHY PLL output is the source of tx/rx lane symbol
 		 * clocks, hence, enable the lane clocks only after PHY
@@ -291,6 +319,8 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
 	case POST_CHANGE:
 		/* check if UFS PHY moved from DISABLED to HIBERN8 */
 		err = ufs_qcom_check_hibern8(hba);
+		if (err)
+			return err;
 		ufs_qcom_enable_hw_clk_gating(hba);
 		break;
 	default:
@@ -475,8 +505,10 @@ static int ufs_qcom_link_startup_notify(struct ufs_hba *hba,
 	switch (status) {
 	case PRE_CHANGE:
 		err = ufs_qcom_set_core_clk_ctrl(hba);
-		if (err)
+		if (err) {
 			dev_err(hba->dev, "cfg core clk ctrl failed\n");
+			return err;
+		}
 		/*
 		 * Some UFS devices (and may be host) have issues if LCC is
 		 * enabled. So we are setting PA_Local_TX_LCC_Enable to 0
@@ -536,6 +568,16 @@ static void ufs_qcom_dev_ref_clk_ctrl(struct ufs_hba *hba, bool enable)
 	}
 }
 
+static int ufs_qcom_enable_supply(struct udevice *supply)
+{
+	int ret;
+
+	if (!supply)
+		return 0;
+	ret = regulator_set_enable(supply, true);
+	return ret == -ENOSYS ? 0 : ret;
+}
+
 /**
  * ufs_qcom_init - bind phy with controller
  * @hba: host controller instance
@@ -555,6 +597,12 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	int err;
 
 	priv->hba = hba;
+	err = ufs_prepare_supply(priv->vdd_hba,
+				 dev_read_bool(dev, "u-boot,ufs-supply-init"));
+	if (err) {
+		dev_err(dev, "UFS vdd-hba reference supply is not ready: %d\n", err);
+		return err;
+	}
 
 	/* Get maximum frequency for core_clk_unipro from device tree */
 	max_freq = ufs_qcom_get_core_clk_unipro_max_freq(hba);
@@ -570,6 +618,11 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	if (rate < 0) {
 		dev_err(dev, "Failed to set core_clk_unipro rate to %u Hz: %ld\n",
 			max_freq, rate);
+		return rate;
+	}
+	if (rate != max_freq) {
+		dev_err(dev, "Unexpected UniPro clock rate %ld, expected %u\n", rate, max_freq);
+		return -ERANGE;
 	}
 
 	/* Get all clocks */
@@ -588,17 +641,17 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	}
 
 	/* enable regulators */
-	err = regulator_set_enable(priv->vcc, true);
-	if (err && err != -ENOSYS)
-		dev_warn(hba->dev, "failed to enable regulator vcc-supply:%d\n", err);
+	err = ufs_qcom_enable_supply(priv->vcc);
+	if (err)
+		return err;
 
-	err = regulator_set_enable(priv->vccq, true);
-	if (err && err != -ENOSYS)
-		dev_warn(hba->dev, "failed to enable regulator vccq-supply:%d\n", err);
+	err = ufs_qcom_enable_supply(priv->vccq);
+	if (err)
+		return err;
 
-	err = regulator_set_enable(priv->vccq2, true);
-	if (err && err != -ENOSYS)
-		dev_warn(hba->dev, "failed to enable regulator vccq2-supply:%d\n", err);
+	err = ufs_qcom_enable_supply(priv->vccq2);
+	if (err)
+		return err;
 
 	/* setup clocks */
 	ufs_qcom_setup_clocks(hba, true, PRE_CHANGE);
@@ -632,6 +685,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 static int ufs_qcom_device_reset(struct ufs_hba *hba)
 {
 	struct ufs_qcom_priv *priv = dev_get_priv(hba->dev);
+	int ret;
 
 	if (!dm_gpio_is_valid(&priv->reset))
 		return 0;
@@ -640,10 +694,14 @@ static int ufs_qcom_device_reset(struct ufs_hba *hba)
 	 * The UFS device shall detect reset pulses of 1us, sleep for 10us to
 	 * be on the safe side.
 	 */
-	dm_gpio_set_value(&priv->reset, true);
+	ret = dm_gpio_set_value(&priv->reset, true);
+	if (ret)
+		return ret;
 	udelay(10);
 
-	dm_gpio_set_value(&priv->reset, false);
+	ret = dm_gpio_set_value(&priv->reset, false);
+	if (ret)
+		return ret;
 	udelay(10);
 
 	return 0;
@@ -657,19 +715,39 @@ static struct ufs_hba_ops ufs_qcom_hba_ops = {
 	.device_reset		= ufs_qcom_device_reset,
 };
 
+static int ufs_qcom_get_supply(struct udevice *dev, const char *name,
+			       struct udevice **supply)
+{
+	*supply = NULL;
+	if (!dev_read_prop(dev, name, NULL))
+		return 0;
+	return device_get_supply_regulator(dev, name, supply);
+}
+
 static int ufs_qcom_probe(struct udevice *dev)
 {
 	struct ufs_qcom_priv *priv = dev_get_priv(dev);
 	struct icc_path *path;
 	int ret;
 
-	path = of_icc_get(dev, "ufs-ddr");
-	if (!IS_ERR(path))
-		icc_set_bw(path, 0, UFS_DDR_MAX_BANDWIDTH);
+	if (dev_read_bool(dev, "u-boot,keep-firmware-interconnect")) {
+		/* Retain the interconnect votes established by the firmware. */
+		dev_info(dev, "UFS read-only: preserving firmware interconnect configuration\n");
+	} else {
+		path = of_icc_get(dev, "ufs-ddr");
+		if (IS_ERR(path))
+			return PTR_ERR(path);
+		ret = icc_set_bw(path, 0, UFS_DDR_MAX_BANDWIDTH);
+		if (ret)
+			return ret;
 
-	path = of_icc_get(dev, "cpu-ufs");
-	if (!IS_ERR(path))
-		icc_set_bw(path, 0, UFS_CPU_MAX_BANDWIDTH);
+		path = of_icc_get(dev, "cpu-ufs");
+		if (IS_ERR(path))
+			return PTR_ERR(path);
+		ret = icc_set_bw(path, 0, UFS_CPU_MAX_BANDWIDTH);
+		if (ret)
+			return ret;
+	}
 
 	/* get resets */
 	ret = reset_get_by_name(dev, "rst", &priv->core_reset);
@@ -680,19 +758,32 @@ static int ufs_qcom_probe(struct udevice *dev)
 
 	ret = gpio_request_by_name(dev, "reset-gpios", 0, &priv->reset, GPIOD_IS_OUT);
 	if (ret) {
-		dev_err(dev, "Warning: cannot get reset GPIO\n");
+		if (dev_read_prop(dev, "reset-gpios", NULL)) {
+			dev_err(dev, "Cannot get declared reset GPIO: %d\n", ret);
+			return ret;
+		}
 	}
 
-	ret = device_get_supply_regulator(dev, "vcc-supply", &priv->vcc);
+	ret = ufs_qcom_get_supply(dev, "vcc-supply", &priv->vcc);
 	if (ret)
-		dev_warn(dev, "failed to get regulator vcc-supply:%d\n", ret);
+		return ret;
 
-	ret = device_get_supply_regulator(dev, "vccq-supply", &priv->vccq);
+	ret = ufs_qcom_get_supply(dev, "vccq-supply", &priv->vccq);
 	if (ret)
-		dev_warn(dev, "failed to get regulator vccq-supply:%d\n", ret);
+		return ret;
 
 	/* vccq2 is optional on UFS2 and missing on UFS3 and later */
-	device_get_supply_regulator(dev, "vccq2-supply", &priv->vccq2);
+	ret = ufs_qcom_get_supply(dev, "vccq2-supply", &priv->vccq2);
+	if (ret)
+		return ret;
+	/* Preserve existing handling on boards without the read-only policy. */
+	priv->vdd_hba = NULL;
+	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) ||
+	    dev_read_bool(dev, "u-boot,ufs-supply-init")) {
+		ret = ufs_qcom_get_supply(dev, "vdd-hba-supply", &priv->vdd_hba);
+		if (ret)
+			return ret;
+	}
 
 	ret = ufshcd_probe(dev, &ufs_qcom_hba_ops);
 	if (ret) {
@@ -713,5 +804,10 @@ U_BOOT_DRIVER(qcom_ufshcd) = {
 	.id		= UCLASS_UFS,
 	.of_match	= ufs_qcom_ids,
 	.probe		= ufs_qcom_probe,
+	.remove		= ufshcd_shutdown,
+	/* Shutdown stops DMA; the OS reinitializes the PHY and lane clocks.
+	 * Collapsing the domain with these clocks enabled can leave it stuck.
+	 */
+	.flags		= DM_FLAG_ACTIVE_DMA | DM_FLAG_LEAVE_PD_ON,
 	.priv_auto	= sizeof(struct ufs_qcom_priv),
 };

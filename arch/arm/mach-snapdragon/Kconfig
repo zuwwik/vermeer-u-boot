@@ -23,6 +23,15 @@ config SPL_SYS_MALLOC_F_LEN
 config SYS_MALLOC_LEN
 	default 0x800000
 
+config QCOM_SCSI_SCAN_EARLY
+	bool "Scan SCSI storage before entering the command loop"
+	depends on SCSI
+	default y
+	help
+	  Scan UFS during board_late_init. Disable this when using bootstd's
+	  SCSI hunter to scan on demand, allowing the boot menu and diagnostic
+	  console to be used before storage has been initialised.
+
 config LNX_KRNL_IMG_TEXT_OFFSET_BASE
 	default 0x80000000
 

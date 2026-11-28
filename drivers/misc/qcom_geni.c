@@ -571,7 +571,7 @@ static int qcom_geni_fw_initialise(void)
 		}
 	}
 	if (!geni_wrapper) {
-		pr_err("GENI SE wrapper not found\n");
+		debug("No GENI SE wrapper needs firmware loading\n");
 		return 0;
 	}
 

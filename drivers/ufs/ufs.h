@@ -704,6 +704,8 @@ struct ufs_hba {
 	u32			capabilities;
 	u32			version;
 	u32			intr_mask;
+	/* Do not reuse DMA descriptors after a failed transfer. */
+	int			transfer_error;
 	enum ufshcd_quirks	quirks;
 
 	/* Virtual memory reference */

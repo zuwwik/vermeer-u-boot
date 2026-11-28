@@ -13,6 +13,7 @@
 #include <asm/io.h>
 #include <dm/device_compat.h>
 #include <spmi/spmi.h>
+#include <linux/iopoll.h>
 
 /* PMIC Arbiter configuration registers */
 #define PMIC_ARB_VERSION 0x0000
@@ -52,6 +53,7 @@
 #define SPMI_CMD_EXT_REG_READ_LONG 0x01
 
 #define SPMI_STATUS_DONE 0x1
+#define SPMI_TIMEOUT_US 1000
 
 #define SPMI_MAX_CHANNELS 128
 #define SPMI_MAX_CHANNELS_V5	512
@@ -110,6 +112,7 @@ static int msm_spmi_write(struct udevice *dev, int usid, int pid, int off,
 	unsigned channel;
 	unsigned int ch_offset;
 	uint32_t reg = 0;
+	int ret;
 
 	if (usid >= SPMI_MAX_SLAVES)
 		return -EIO;
@@ -161,10 +164,12 @@ static int msm_spmi_write(struct udevice *dev, int usid, int pid, int off,
 	writel(reg, priv->spmi_chnls + ch_offset + SPMI_REG_CMD0);
 
 	/* Wait till CMD DONE status */
-	reg = 0;
-	while (!reg) {
-		reg = readl(priv->spmi_chnls + ch_offset +
-			    SPMI_REG_STATUS);
+	ret = readl_poll_timeout(priv->spmi_chnls + ch_offset + SPMI_REG_STATUS,
+				 reg, reg, SPMI_TIMEOUT_US);
+	if (ret) {
+		dev_err(dev, "SPMI write timeout: sid %d pid %#x offset %#x\n",
+			usid, pid, off);
+		return ret;
 	}
 
 	if (reg ^ SPMI_STATUS_DONE) {
@@ -181,6 +186,7 @@ static int msm_spmi_read(struct udevice *dev, int usid, int pid, int off)
 	unsigned channel;
 	unsigned int ch_offset;
 	uint32_t reg = 0;
+	int ret;
 
 	if (usid >= SPMI_MAX_SLAVES)
 		return -EIO;
@@ -231,9 +237,12 @@ static int msm_spmi_read(struct udevice *dev, int usid, int pid, int off)
 	writel(reg, priv->spmi_obs + ch_offset + SPMI_REG_CMD0);
 
 	/* Wait till CMD DONE status */
-	reg = 0;
-	while (!reg) {
-		reg = readl(priv->spmi_obs + ch_offset + SPMI_REG_STATUS);
+	ret = readl_poll_timeout(priv->spmi_obs + ch_offset + SPMI_REG_STATUS,
+				 reg, reg, SPMI_TIMEOUT_US);
+	if (ret) {
+		dev_err(dev, "SPMI read timeout: sid %d pid %#x offset %#x\n",
+			usid, pid, off);
+		return ret;
 	}
 
 	if (reg ^ SPMI_STATUS_DONE) {
@@ -304,6 +313,11 @@ static int msm_spmi_probe(struct udevice *dev)
 	priv->spmi_obs = dev_read_addr_name(dev, "obsrvr");
 	dev_read_u32(dev, "qcom,ee", &priv->owner);
 
+	if (core_addr == FDT_ADDR_T_NONE ||
+	    priv->spmi_chnls == FDT_ADDR_T_NONE ||
+	    priv->spmi_obs == FDT_ADDR_T_NONE)
+		return -EINVAL;
+
 	hw_ver = readl(core_addr + PMIC_ARB_VERSION);
 
 	if (hw_ver < PMIC_ARB_VERSION_V3_MIN) {
@@ -333,9 +347,7 @@ static int msm_spmi_probe(struct udevice *dev)
 
 	dev_dbg(dev, "PMIC Arb Version-%d (%#x)\n", hw_ver >> 28, hw_ver);
 
-	if (priv->arb_chnl == FDT_ADDR_T_NONE ||
-	    priv->spmi_chnls == FDT_ADDR_T_NONE ||
-	    priv->spmi_obs == FDT_ADDR_T_NONE)
+	if (priv->arb_ver >= V5 && priv->spmi_cnfg == FDT_ADDR_T_NONE)
 		return -EINVAL;
 
 	dev_dbg(dev, "priv->arb_chnl address (%#08llx)\n", priv->arb_chnl);
