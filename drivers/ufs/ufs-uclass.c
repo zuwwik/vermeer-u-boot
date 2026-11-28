@@ -62,8 +62,8 @@
 
 /* maximum bytes per request */
 #define UFS_MAX_BYTES	(128 * 256 * 1024)
-/* Keep each diagnostic PWM transfer well inside the 1.5-second deadline. */
-#define UFS_PWM_MAX_BYTES	(64 * 1024)
+/* Bound transfer sizes on both PWM and HS read-only links. */
+#define UFS_READ_ONLY_MAX_BYTES	(64 * 1024)
 
 static inline bool ufshcd_is_hba_active(struct ufs_hba *hba);
 static inline void ufshcd_hba_stop(struct ufs_hba *hba);
@@ -2078,11 +2078,11 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 
 	/* Get the connected lane count */
 	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDRXDATALANES),
-		       &pwr_info->lane_rx);
+			     &pwr_info->lane_rx);
 	if (ret)
 		return ret;
 	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_CONNECTEDTXDATALANES),
-		       &pwr_info->lane_tx);
+			     &pwr_info->lane_tx);
 	if (ret)
 		return ret;
 
@@ -2102,7 +2102,7 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 		return ret;
 	if (!pwr_info->gear_rx) {
 		ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
-			       &pwr_info->gear_rx);
+				     &pwr_info->gear_rx);
 		if (ret)
 			return ret;
 		if (!pwr_info->gear_rx) {
@@ -2114,12 +2114,12 @@ static int ufshcd_get_max_pwr_mode(struct ufs_hba *hba)
 	}
 
 	ret = ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXHSGEAR),
-			    &pwr_info->gear_tx);
+				  &pwr_info->gear_tx);
 	if (ret)
 		return ret;
 	if (!pwr_info->gear_tx) {
 		ret = ufshcd_dme_peer_get(hba, UIC_ARG_MIB(PA_MAXRXPWMGEAR),
-				    &pwr_info->gear_tx);
+					  &pwr_info->gear_tx);
 		if (ret)
 			return ret;
 		if (!pwr_info->gear_tx) {
@@ -2163,7 +2163,7 @@ static int ufshcd_change_power_mode(struct ufs_hba *hba,
 	if (ret)
 		return ret;
 	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_ACTIVERXDATALANES),
-		       pwr_mode->lane_rx);
+			     pwr_mode->lane_rx);
 	if (ret)
 		return ret;
 	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_RXTERMINATION),
@@ -2176,7 +2176,7 @@ static int ufshcd_change_power_mode(struct ufs_hba *hba,
 	if (ret)
 		return ret;
 	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_ACTIVETXDATALANES),
-		       pwr_mode->lane_tx);
+			     pwr_mode->lane_tx);
 	if (ret)
 		return ret;
 	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_TXTERMINATION),
@@ -2190,7 +2190,7 @@ static int ufshcd_change_power_mode(struct ufs_hba *hba,
 	    pwr_mode->pwr_rx == FAST_MODE ||
 	    pwr_mode->pwr_tx == FAST_MODE) {
 		ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_HSSERIES),
-			       pwr_mode->hs_rate);
+				     pwr_mode->hs_rate);
 		if (ret)
 			return ret;
 	}
@@ -2319,7 +2319,7 @@ static int ufs_start(struct ufs_hba *hba)
 
 	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) &&
 	    !IS_ENABLED(CONFIG_UFS_READ_ONLY_HS)) {
-		dev_info(hba->dev, "Read-only diagnostics: keeping initial PWM link; HS switch disabled\n");
+		dev_info(hba->dev, "UFS read-only: keeping initial PWM link\n");
 		ufshcd_print_pwr_info(hba);
 		return 0;
 	}
@@ -2357,7 +2357,7 @@ static int ufshcd_setup_scsi(struct udevice *ufs_dev, struct scsi_plat *scsi_pla
 	scsi_plat->max_id = UFSHCD_MAX_ID;
 	scsi_plat->max_lun = max_luns;
 	scsi_plat->max_bytes_per_req = IS_ENABLED(CONFIG_UFS_READ_ONLY) ?
-		UFS_PWM_MAX_BYTES : UFS_MAX_BYTES;
+		UFS_READ_ONLY_MAX_BYTES : UFS_MAX_BYTES;
 	return 0;
 }
 
@@ -2402,10 +2402,10 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	hba->capabilities = ufshcd_readl(hba, REG_CONTROLLER_CAPABILITIES);
 	if (hba->quirks & UFSHCD_QUIRK_BROKEN_64BIT_ADDRESS)
 		hba->capabilities &= ~MASK_64_ADDRESSING_SUPPORT;
-	/* Diagnostic buffers may live above 4 GiB; never truncate DMA addresses. */
+	/* Buffers may live above 4 GiB; never truncate DMA addresses. */
 	if (IS_ENABLED(CONFIG_UFS_READ_ONLY) && sizeof(phys_addr_t) > 4 &&
 	    !(hba->capabilities & MASK_64_ADDRESSING_SUPPORT)) {
-		dev_err(hba->dev, "Read-only diagnostics require 64-bit DMA on this build\n");
+		dev_err(hba->dev, "UFS read-only policy requires 64-bit DMA on this build\n");
 		return -EOPNOTSUPP;
 	}
 

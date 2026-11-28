@@ -26,7 +26,7 @@ config UFS_READ_ONLY_HS
 	  Negotiate HS Gear 1, Rate B, one lane on Qualcomm controllers while
 	  retaining all read-only SCSI/query restrictions. Only volatile link
 	  attributes change; a reference-clock mismatch still aborts probing.
-	  Leave disabled to keep the initial PWM diagnostic link.
+	  Leave disabled to keep the initial PWM link.
 
 config UFS_AMD_VERSAL2
 	bool "AMD Versal Gen 2 UFS controller platform driver"

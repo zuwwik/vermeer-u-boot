@@ -1804,6 +1804,7 @@ M:	Neha Malcom Francis <n-francis@ti.com>
 S:	Maintained
 F:	common/spl/spl_ufs.c
 F:	drivers/ufs/
+F:	include/power/ufs-supplies.h
 
 UPL
 S:	Orphan

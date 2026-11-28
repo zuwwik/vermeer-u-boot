@@ -732,7 +732,7 @@ static int ufs_qcom_probe(struct udevice *dev)
 
 	if (dev_read_bool(dev, "u-boot,keep-firmware-interconnect")) {
 		/* Retain the interconnect votes established by the firmware. */
-		dev_info(dev, "UFS read-only: preserving firmware interconnect configuration\n");
+		dev_info(dev, "Preserving firmware interconnect configuration\n");
 	} else {
 		path = of_icc_get(dev, "ufs-ddr");
 		if (IS_ERR(path))
