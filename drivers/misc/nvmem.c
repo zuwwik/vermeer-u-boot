@@ -12,8 +12,10 @@
 #include <dm/ofnode.h>
 #include <dm/read.h>
 #include <dm/uclass.h>
+#include <asm/unaligned.h>
+#include <linux/bitops.h>
 
-int nvmem_cell_read(struct nvmem_cell *cell, void *buf, size_t size)
+static int nvmem_cell_raw_read(struct nvmem_cell *cell, void *buf, size_t size)
 {
 	dev_dbg(cell->nvmem, "%s: off=%u size=%zu\n", __func__, cell->offset, size);
 	if (size != cell->size)
@@ -38,7 +40,7 @@ int nvmem_cell_read(struct nvmem_cell *cell, void *buf, size_t size)
 	}
 }
 
-int nvmem_cell_write(struct nvmem_cell *cell, const void *buf, size_t size)
+static int nvmem_cell_raw_write(struct nvmem_cell *cell, const void *buf, size_t size)
 {
 	dev_dbg(cell->nvmem, "%s: off=%u size=%zu\n", __func__, cell->offset, size);
 	if (size != cell->size)
@@ -61,6 +63,57 @@ int nvmem_cell_write(struct nvmem_cell *cell, const void *buf, size_t size)
 	default:
 		return -ENOSYS;
 	}
+}
+
+int nvmem_cell_read(struct nvmem_cell *cell, void *buf, size_t size)
+{
+	u8 data[sizeof(u32)] = {};
+	u32 value;
+	int ret;
+
+	if (!cell->bit_length)
+		return nvmem_cell_raw_read(cell, buf, size);
+	if (size != cell->size || size > sizeof(data))
+		return -EINVAL;
+
+	ret = nvmem_cell_raw_read(cell, data, size);
+	if (ret)
+		return ret;
+
+	value = get_unaligned_le32(data) >> cell->bit_offset;
+	value &= GENMASK(cell->bit_length - 1, 0);
+	put_unaligned_le32(value, data);
+	memcpy(buf, data, size);
+
+	return 0;
+}
+
+int nvmem_cell_write(struct nvmem_cell *cell, const void *buf, size_t size)
+{
+	u8 data[sizeof(u32)] = {};
+	u32 value, old, mask;
+	int ret;
+
+	if (!cell->bit_length)
+		return nvmem_cell_raw_write(cell, buf, size);
+	if (size != cell->size || size > sizeof(data))
+		return -EINVAL;
+
+	memcpy(data, buf, size);
+	value = get_unaligned_le32(data);
+	mask = GENMASK(cell->bit_length - 1, 0);
+	if (value & ~mask)
+		return -ERANGE;
+
+	ret = nvmem_cell_raw_read(cell, data, size);
+	if (ret)
+		return ret;
+
+	old = get_unaligned_le32(data);
+	old &= ~(mask << cell->bit_offset);
+	put_unaligned_le32(old | (value << cell->bit_offset), data);
+
+	return nvmem_cell_raw_write(cell, data, size);
 }
 
 /**
@@ -128,6 +181,20 @@ int nvmem_cell_get_by_index(struct udevice *dev, int index,
 
 	cell->offset = offset;
 	cell->size = size;
+	cell->bit_offset = 0;
+	cell->bit_length = 0;
+	if (ofnode_read_prop(args.node, "bits", NULL)) {
+		u32 bits[2];
+
+		ret = ofnode_read_u32_array(args.node, "bits", bits, ARRAY_SIZE(bits));
+		if (ret)
+			return ret;
+		if (!bits[1] || size > sizeof(u32) || bits[0] >= size * 8 ||
+		    bits[1] > size * 8 - bits[0])
+			return -EINVAL;
+		cell->bit_offset = bits[0];
+		cell->bit_length = bits[1];
+	}
 	return 0;
 }
 

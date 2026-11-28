@@ -7,6 +7,7 @@
 #define NVMEM_H
 
 #include <linux/errno.h>
+#include <linux/types.h>
 
 /**
  * DOC: Design
@@ -26,11 +27,15 @@
  * @nvmem: The backing storage device
  * @offset: The offset of the cell from the start of @nvmem
  * @size: The size of the cell, in bytes
+ * @bit_offset: Least significant bit of a bitfield cell
+ * @bit_length: Number of bits in the field, or zero for a whole-byte cell
  */
 struct nvmem_cell {
 	struct udevice *nvmem;
 	unsigned int offset;
 	size_t size;
+	u8 bit_offset;
+	u8 bit_length;
 };
 
 struct udevice;
