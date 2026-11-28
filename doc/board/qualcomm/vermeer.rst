@@ -63,9 +63,9 @@ Copy the contents of ``dist-vermeer/esp`` to the FAT partition named
     /EFI/vermeer/linux/sm8550-xiaomi-vermeer.dtb
 
 U-Boot locates this partition by its GPT name on LUN 0. It imports only the
-Linux configuration fields, checks the configuration version and verifies
-both payloads with SHA-256 before booting. File reads are bounded by the
-allocated buffers. The root partition is specified explicitly in boot.env;
+Linux configuration fields, rejects missing fields or an unsupported version
+and verifies both payloads with SHA-256 before booting. File reads are bounded
+by the allocated buffers. The root partition is specified explicitly in boot.env;
 it does not depend on a fixed Linux device number.
 
 The menu boots Linux after 30 seconds. Volume keys move the selection and
