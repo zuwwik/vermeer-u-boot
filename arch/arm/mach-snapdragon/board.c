@@ -167,8 +167,8 @@ static int get_cmdline_option(const char *cmdline, const char *key, char *out, i
 		return -ENOENT;
 
 	p += strlen(key);
-	p_end = strstr(p, " ");
 
+	p_end = strchr(p, ' ');
 	len = p_end ? p_end - p : strlen(p);
 	if (len >= out_len)
 		return -ENOSPC;
@@ -202,6 +202,9 @@ void qcom_set_serialno(void)
 	const char *cmdline;
 	char serial[32];
 
+	if (env_get("serial#"))
+		return;
+
 	if (!qcom_socinfo_init())
 		return;
 
@@ -214,6 +217,7 @@ void qcom_set_serialno(void)
 
 	if (get_cmdline_option(cmdline, "androidboot.serialno=", serial, sizeof(serial)))
 		return;
+
 	if (serial[0] != '\0')
 		env_set("serial#", serial);
 }
