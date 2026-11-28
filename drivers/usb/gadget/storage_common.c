@@ -275,6 +275,7 @@ struct device_attribute { int i; };
 struct fsg_lun {
 	loff_t		file_length;
 	loff_t		num_sectors;
+	struct blk_desc	*block_dev;
 
 	unsigned int	initially_ro:1;
 	unsigned int	ro:1;
@@ -640,13 +641,9 @@ static void fsg_lun_close(struct fsg_lun *curlun)
 
 /*-------------------------------------------------------------------------*/
 
-/*
- * Sync the file data, don't bother with the metadata.
- * This code was copied from fs/buffer.c:sys_fdatasync().
- */
 static int fsg_lun_fsync_sub(struct fsg_lun *curlun)
 {
-	return 0;
+	return curlun->ro ? 0 : blk_dflush(curlun->block_dev);
 }
 
 static void store_cdrom_address(u8 *dest, int msf, u32 addr)

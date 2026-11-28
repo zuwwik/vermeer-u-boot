@@ -53,6 +53,25 @@ static int ums_write_sector(struct ums *ums_dev,
 static struct ums *ums;
 static int ums_count;
 
+static int ums_flush(void)
+{
+	int i, ret, err = 0;
+
+	for (i = 0; i < ums_count; i++) {
+		if (ums[i].read_only)
+			continue;
+		ret = blk_dselect_hwpart(&ums[i].block_dev, ums[i].hwpart);
+		if (!ret || ret == -ENOSYS)
+			ret = blk_dflush(&ums[i].block_dev);
+		if (ret) {
+			printf("UMS: cannot flush LUN %d: %d\n", i, ret);
+			err = ret;
+		}
+	}
+
+	return err;
+}
+
 static void ums_fini(void)
 {
 	int i;
@@ -246,7 +265,7 @@ static int do_usb_mass_storage(struct cmd_tbl *cmdtp, int flag,
 
 			/* Check CTRL+C */
 			if (rc == -EPIPE)
-				printf("\rCTRL+C - Operation aborted\n");
+				printf("\rUSB storage stopped\n");
 
 			rc = CMD_RET_SUCCESS;
 			goto cleanup_register;
@@ -270,6 +289,8 @@ cleanup_register:
 cleanup_board:
 	udc_device_put(udc);
 cleanup_ums_init:
+	if (ums_flush())
+		rc = CMD_RET_FAILURE;
 	ums_fini();
 
 	return rc;

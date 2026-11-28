@@ -654,6 +654,11 @@ static int sleep_thread(struct fsg_common *common)
 
 	/* Wait until a signal arrives or we are woken up */
 	for (;;) {
+		if (IS_ENABLED(CONFIG_CMD_UMS_ABORT_KEYED) && tstc()) {
+			getchar();
+			return -EPIPE;
+		}
+
 		if (common->thread_wakeup_needed)
 			break;
 
@@ -666,7 +671,7 @@ static int sleep_thread(struct fsg_common *common)
 				return -EPIPE;
 
 			/* Handle CTRL+C */
-			if (ctrlc())
+			if (!IS_ENABLED(CONFIG_CMD_UMS_ABORT_KEYED) && ctrlc())
 				return -EPIPE;
 
 			/* Check cable connection */
@@ -982,6 +987,10 @@ static int do_write(struct fsg_common *common)
 			return rc;
 	}
 
+	if (common->cmnd[0] != SC_WRITE_6 && (common->cmnd[1] & 0x08) &&
+	    fsg_lun_fsync_sub(curlun))
+		curlun->sense_data = SS_WRITE_ERROR;
+
 	return -EIO;		/* No default reply */
 }
 
@@ -989,7 +998,14 @@ static int do_write(struct fsg_common *common)
 
 static int do_synchronize_cache(struct fsg_common *common)
 {
-	return 0;
+	struct fsg_lun *curlun = &common->luns[common->lun];
+	int ret;
+
+	ret = fsg_lun_fsync_sub(curlun);
+	if (ret)
+		curlun->sense_data = SS_WRITE_ERROR;
+
+	return ret;
 }
 
 /*-------------------------------------------------------------------------*/
@@ -1311,6 +1327,7 @@ static int do_mode_sense(struct fsg_common *common, struct fsg_buffhd *bh)
 static int do_start_stop(struct fsg_common *common)
 {
 	struct fsg_lun	*curlun = &common->luns[common->lun];
+	int ret;
 
 	if (!curlun) {
 		return -EINVAL;
@@ -1318,6 +1335,10 @@ static int do_start_stop(struct fsg_common *common)
 		curlun->sense_data = SS_INVALID_COMMAND;
 		return -EINVAL;
 	}
+
+	ret = do_synchronize_cache(common);
+	if (ret)
+		return ret;
 
 	common->eject = 1;
 
@@ -1340,8 +1361,12 @@ static int do_prevent_allow(struct fsg_common *common)
 		return -EINVAL;
 	}
 
-	if (curlun->prevent_medium_removal && !prevent)
-		fsg_lun_fsync_sub(curlun);
+	if (curlun->prevent_medium_removal && !prevent) {
+		int ret = do_synchronize_cache(common);
+
+		if (ret)
+			return ret;
+	}
 	curlun->prevent_medium_removal = prevent;
 	return 0;
 }
@@ -2498,6 +2523,7 @@ static struct fsg_common *fsg_common_init(struct fsg_common *common,
 	for (i = 0; i < nluns; i++) {
 		common->luns[i].removable = 1;
 		common->luns[i].initially_ro = ums[i].read_only;
+		common->luns[i].block_dev = &ums[i].block_dev;
 
 		rc = fsg_lun_open(&common->luns[i], ums[i].num_sectors,
 				  ums[i].block_dev.blksz, "");
