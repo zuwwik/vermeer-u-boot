@@ -71,6 +71,22 @@ static const struct legacy_img_hdr *image_get_fdt(ulong fdt_addr)
 }
 #endif
 
+static bool boot_fdt_region_reserved(u64 first, u64 last, u32 flags)
+{
+	struct alist *used = &lmb_get()->used_mem;
+	struct lmb_region *regions = used->data;
+	unsigned int i;
+
+	for (i = 0; i < used->count; i++) {
+		if (first >= regions[i].base &&
+		    last - regions[i].base < regions[i].size &&
+		    (regions[i].flags & flags) == flags)
+			return true;
+	}
+
+	return false;
+}
+
 /**
  * boot_fdt_handle_region - Reserve or free a given FDT region in LMB
  * @addr: Reservation base address
@@ -123,6 +139,10 @@ static void boot_fdt_handle_region(u64 addr, u64 size, u32 flags, bool free)
 		first = max(addr, (u64)banks[i].base);
 		last = min(end, (u64)(banks[i].base + banks[i].size - 1));
 		if (first > last)
+			continue;
+
+		/* A DT may describe both a merged carveout and its subregions. */
+		if (!free && boot_fdt_region_reserved(first, last, flags))
 			continue;
 
 		rsv_addr = first;
