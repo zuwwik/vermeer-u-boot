@@ -73,6 +73,10 @@ the power key selects it. Holding Volume Down during startup opens the menu
 without a countdown. Fastboot, USB console, shell, board information, reset
 and poweroff are available from the same menu.
 
+``Reboot to bootloader`` stores the DT's bootloader reboot reason in PMIC
+SDAM and resets into the stock Qualcomm bootloader. It does not change the
+active slot or Android boot-control metadata.
+
 USB storage exposes the main UFS LUN with read and write access, including
 its GPT and partitions. This is the disk normally named ``/dev/sda`` in Linux.
 Unmount or eject its volumes on the computer before pressing the power key
