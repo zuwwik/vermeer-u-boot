@@ -97,7 +97,7 @@ def main():
             f"CROSS_COMPILE={args.cross_compile}"]
     run(make + ["xiaomi_vermeer_defconfig"])
     config = (output / ".config").read_text()
-    for required in ("UFS", "UFS_QCOM", "UFS_READ_ONLY", "UFS_READ_ONLY_HS",
+    for required in ("UFS", "UFS_QCOM", "UFS_PROTECT_CONFIG", "UFS_QCOM_HS_GEAR_1",
                      "HASH_VERIFY", "CMD_USB_MASS_STORAGE", "CMD_UMS_ABORT_KEYED"):
         if f"\nCONFIG_{required}=y\n" not in config:
             raise ValueError(f"Missing required board configuration: {required}")
@@ -189,13 +189,14 @@ def main():
         "linux_kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest() if args.kernel else None,
         "linux_dtb_sha256": hashlib.sha256(linux_dtb.read_bytes()).hexdigest() if args.kernel else None,
         "hardware_validated": False,
-        "ufs_read_only_policy": True,
+        "ufs_read_only_policy": False,
+        "ufs_protect_config": True,
         "ufs_link_policy": "hs-g1-one-lane",
         "ufs_max_transfer_bytes": 65536,
         "ufs_supply_policy": "prepare-from-dt",
         "automatic_storage_boot": True,
         "linux_menu": True,
-        "usb_mass_storage": "esp-read-only",
+        "usb_mass_storage": "lun0-read-write",
         "ufs_max_luns": 6,
         "root_device": args.root_device,
     }

@@ -222,6 +222,7 @@
 &ufs_mem_hc {
 	limit-hs-gear = <1>;
 	u-boot,ufs-max-luns = <6>;
+	u-boot,ufs-max-transfer-size = <65536>;
 	u-boot,ufs-supply-init;
 	u-boot,keep-firmware-interconnect;
 	assigned-clocks = <&gcc GCC_UFS_PHY_AXI_CLK>,

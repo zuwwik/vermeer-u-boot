@@ -10,7 +10,7 @@ USB 2.0 Fastboot and a USB ACM console. The bootloader must be unlocked.
 Storage and power
 -----------------
 
-The board uses read-only UFS with HS-G1, Rate B, one lane and requests of
+The board uses UFS with HS-G1, Rate B, one lane and requests of
 at most 64 KiB. Six normal LUNs are exposed. Persistent UFS configuration
 writes, including changes to bRefClkFreq, are rejected. The device's
 reference clock must match the 38.4 MHz host clock before entering HS mode.
@@ -73,9 +73,12 @@ the power key selects it. Holding Volume Down during startup opens the menu
 without a countdown. Fastboot, USB console, shell, board information, reset
 and poweroff are available from the same menu.
 
-USB storage exposes only the ESP as write-protected media. It does not expose
-the partition table or the Linux root filesystem. Press a phone key to leave
-USB storage.
+USB storage exposes the main UFS LUN with read and write access, including
+its GPT and partitions. This is the disk normally named ``/dev/sda`` in Linux.
+Unmount or eject its volumes on the computer before pressing the power key
+to return to the menu. Initializing USB storage does not require an ESP or
+a Linux boot configuration. Persistent UFS configuration changes, device
+formatting and sanitizing remain blocked by the UFS driver.
 
 The USB console waits for a host serial connection. It exposes the U-Boot
 shell through a CDC ACM serial port at 115200 baud. Fastboot supports RAM
