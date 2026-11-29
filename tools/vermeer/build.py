@@ -76,12 +76,15 @@ def main():
     parser.add_argument("--dist", type=Path, default=ROOT / "dist-vermeer")
     parser.add_argument("--mkbootimg", type=Path, required=True,
                         help="AOSP system/tools/mkbootimg/mkbootimg.py")
+    parser.add_argument("--initrd", type=Path, help="Optional generic Linux initramfs (ESP config version 2)")
     parser.add_argument("--cross-compile", default="aarch64-linux-gnu-")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--kernel", type=Path, help="Working Linux Image.gz")
     parser.add_argument("--linux-dtb", type=Path, help="Full Linux Vermeer DTB")
     parser.add_argument("--root-device", help="Explicit root= value for the supplied Linux rootfs")
     args = parser.parse_args()
+    if args.initrd and not (args.kernel and args.linux_dtb):
+        parser.error("--initrd requires --kernel and --linux-dtb")
     if bool(args.kernel) != bool(args.linux_dtb):
         parser.error("--kernel and --linux-dtb must be supplied together")
     if args.kernel and not args.root_device:
@@ -134,6 +137,8 @@ def main():
 
     if args.kernel:
         kernel = args.kernel.resolve(strict=True)
+        if args.initrd and not 0 < args.initrd.stat().st_size <= 0x8000000:
+            raise ValueError("Initramfs exceeds the board's reserved 128 MiB ramdisk buffer")
         linux_dtb = args.linux_dtb.resolve(strict=True)
         image = gzip.decompress(kernel.read_bytes())
         check_arm64(image)
@@ -147,12 +152,16 @@ def main():
         (boot / "vermeer").mkdir(parents=True)
         shutil.copyfile(kernel, boot / "vermeer/Image.gz")
         shutil.copyfile(linux_dtb, boot / "vermeer/sm8550-xiaomi-vermeer.dtb")
+        initrd_entry = ""
+        if args.initrd:
+            shutil.copyfile(args.initrd, boot / "vermeer/initramfs.img")
+            initrd_entry = "  INITRD /boot/vermeer/initramfs.img\n"
         cmdline = LINUX_ARGS.format(root=args.root_device)
         (boot / "extlinux/extlinux.conf").write_text(
             "DEFAULT linux\nTIMEOUT 30\n\nLABEL linux\n"
             "  MENU LABEL Vermeer Linux\n"
             "  LINUX /boot/vermeer/Image.gz\n"
-            "  FDT /boot/vermeer/sm8550-xiaomi-vermeer.dtb\n"
+            "  FDT /boot/vermeer/sm8550-xiaomi-vermeer.dtb\n" + initrd_entry +
             f"  APPEND {cmdline}\n")
         restore = dist / "restore-linux"
         restore.mkdir()
@@ -164,15 +173,21 @@ def main():
         (esp / "linux").mkdir(parents=True)
         shutil.copyfile(kernel, esp / "linux/Image.gz")
         shutil.copyfile(linux_dtb, esp / "linux/sm8550-xiaomi-vermeer.dtb")
+        initrd_config = ""
+        config_version = 1
+        if args.initrd:
+            shutil.copyfile(args.initrd, esp / "linux/initramfs.img")
+            initrd_config = "linux_initrd_sha256=" + hashlib.sha256(args.initrd.read_bytes()).hexdigest() + "\n"
+            config_version = 2
         kernel_hash = hashlib.sha256(kernel.read_bytes()).hexdigest()
         dtb_hash = hashlib.sha256(linux_dtb.read_bytes()).hexdigest()
-        # This kernel mounts the root filesystem directly, without an initrd.
+        # Version 1 boots directly; version 2 verifies and passes the generic initrd.
         linux_args = cmdline.removesuffix(" bootconfig")
         (esp / "boot.env").write_text(
-            "vermeer_config_version=1\n"
+            f"vermeer_config_version={config_version}\n"
             f"linux_args={linux_args}\n"
             f"linux_kernel_sha256={kernel_hash}\n"
-            f"linux_dtb_sha256={dtb_hash}\n")
+            f"linux_dtb_sha256={dtb_hash}\n" + initrd_config)
 
     def capture(command):
         return subprocess.check_output(command, cwd=ROOT, text=True).strip()
@@ -189,6 +204,7 @@ def main():
         "control_dtb_sha256": hashlib.sha256(dtb.read_bytes()).hexdigest(),
         "linux_kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest() if args.kernel else None,
         "linux_dtb_sha256": hashlib.sha256(linux_dtb.read_bytes()).hexdigest() if args.kernel else None,
+        "linux_initrd_sha256": hashlib.sha256(args.initrd.read_bytes()).hexdigest() if args.initrd else None,
         "hardware_validated": False,
         "ufs_read_only_policy": False,
         "ufs_protect_config": True,
@@ -204,9 +220,10 @@ def main():
     (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     if args.kernel:
         payload_manifest = {
-            "format_version": 1,
+            "format_version": 2 if args.initrd else 1,
             "linux_kernel_sha256": manifest["linux_kernel_sha256"],
             "linux_dtb_sha256": manifest["linux_dtb_sha256"],
+            "linux_initrd_sha256": manifest["linux_initrd_sha256"],
             "root_device": args.root_device,
         }
         (esp / "manifest.json").write_text(json.dumps(payload_manifest, indent=2) + "\n")

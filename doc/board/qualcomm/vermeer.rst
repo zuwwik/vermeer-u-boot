@@ -68,6 +68,14 @@ and verifies both payloads with SHA-256 before booting. File reads are bounded
 by the allocated buffers. The root partition is specified explicitly in boot.env;
 it does not depend on a fixed Linux device number.
 
+An optional generic initramfs can be supplied with ``--initrd``. This creates
+ESP configuration version 2 with ``linux_initrd_sha256``. The loader verifies
+the image before passing it to ``booti`` with its saved byte count. Its size
+is limited to the 128 MiB buffer reserved by the Qualcomm LMB allocator;
+no fixed address from another board is used. Version 1 configurations remain
+supported and continue to boot without an initramfs. Version 2 is intended
+for the separate Gentoo images and still requires a hardware boot test.
+
 The menu boots Linux after 30 seconds. Volume keys move the selection and
 the power key selects it. Holding Volume Down during startup opens the menu
 without a countdown. Fastboot, USB console, shell, board information, reset
