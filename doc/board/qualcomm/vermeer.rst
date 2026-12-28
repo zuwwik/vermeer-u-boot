@@ -37,7 +37,7 @@ and GnuTLS development libraries. The packaging tool requires AOSP's
     make O=output-vermeer CROSS_COMPILE=aarch64-linux-gnu- xiaomi_vermeer_defconfig
     make O=output-vermeer CROSS_COMPILE=aarch64-linux-gnu- -j8
 
-To build and package the loader and an existing Linux kernel::
+To build and package the loader with a Linux 7.4 kernel::
 
     python3 tools/vermeer/build.py \
         --output output-vermeer --dist dist-vermeer \
@@ -57,10 +57,10 @@ Boot files
 Copy the contents of ``dist-vermeer/esp`` to the FAT partition named
 ``esp``. The resulting files are::
 
-    /EFI/vermeer/boot.env
-    /EFI/vermeer/manifest.json
-    /EFI/vermeer/linux/Image.gz
-    /EFI/vermeer/linux/sm8550-xiaomi-vermeer.dtb
+    /EFI/vermeer/linux-7.4/boot.env
+    /EFI/vermeer/linux-7.4/manifest.json
+    /EFI/vermeer/linux-7.4/Image.gz
+    /EFI/vermeer/linux-7.4/sm8550-xiaomi-vermeer.dtb
 
 U-Boot locates this partition by its GPT name on LUN 0. It imports only the
 Linux configuration fields, rejects missing fields or an unsupported version
@@ -75,16 +75,10 @@ is limited to the 128 MiB buffer reserved by the Qualcomm LMB allocator;
 no fixed address from another board is used. Version 1 configurations remain
 supported and continue to boot without an initramfs.
 
-The default menu entry prefers ``/EFI/vermeer/linux-7.4/boot.env`` and loads
-the kernel, DTB and optional initramfs from that directory. If that
-configuration is absent, U-Boot uses the layout above. The ``Gentoo Linux
-7.2`` entry selects the original layout explicitly. A present but invalid
-configuration fails verification.
-
-The menu boots Linux after 30 seconds. Volume keys move the selection and the
-power key selects it. Holding Volume Down during startup opens the menu without
-a countdown. Fastboot, USB console, shell, board information, reset and poweroff
-are available from the same menu.
+The menu boots ``Gentoo Linux 7.4`` after 30 seconds. Volume keys move the
+selection and the power key selects it. Holding Volume Down during startup
+opens the menu without a countdown. Fastboot, USB console, shell, board
+information, reset and poweroff are available from the same menu.
 
 ``Reboot to bootloader`` stores the DT's bootloader reboot reason in PMIC
 SDAM and resets into the stock Qualcomm bootloader. It does not change the

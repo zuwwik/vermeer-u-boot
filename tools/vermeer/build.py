@@ -169,14 +169,14 @@ def main():
                    f"console=ttyGS0 console=tty0 root={args.root_device} rootwait rw bootconfig")
         vendor_image(linux_dtb, restore / "vendor_boot.img")
 
-        esp = dist / "esp/EFI/vermeer"
-        (esp / "linux").mkdir(parents=True)
-        shutil.copyfile(kernel, esp / "linux/Image.gz")
-        shutil.copyfile(linux_dtb, esp / "linux/sm8550-xiaomi-vermeer.dtb")
+        esp = dist / "esp/EFI/vermeer/linux-7.4"
+        esp.mkdir(parents=True)
+        shutil.copyfile(kernel, esp / "Image.gz")
+        shutil.copyfile(linux_dtb, esp / "sm8550-xiaomi-vermeer.dtb")
         initrd_config = ""
         config_version = 1
         if args.initrd:
-            shutil.copyfile(args.initrd, esp / "linux/initramfs.img")
+            shutil.copyfile(args.initrd, esp / "initramfs.img")
             initrd_config = "linux_initrd_sha256=" + hashlib.sha256(args.initrd.read_bytes()).hexdigest() + "\n"
             config_version = 2
         kernel_hash = hashlib.sha256(kernel.read_bytes()).hexdigest()
