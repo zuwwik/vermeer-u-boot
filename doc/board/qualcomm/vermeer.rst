@@ -73,13 +73,18 @@ ESP configuration version 2 with ``linux_initrd_sha256``. The loader verifies
 the image before passing it to ``booti`` with its saved byte count. Its size
 is limited to the 128 MiB buffer reserved by the Qualcomm LMB allocator;
 no fixed address from another board is used. Version 1 configurations remain
-supported and continue to boot without an initramfs. Version 2 is intended
-for the separate Gentoo images and still requires a hardware boot test.
+supported and continue to boot without an initramfs.
 
-The menu boots Linux after 30 seconds. Volume keys move the selection and
-the power key selects it. Holding Volume Down during startup opens the menu
-without a countdown. Fastboot, USB console, shell, board information, reset
-and poweroff are available from the same menu.
+The default menu entry prefers ``/EFI/vermeer/linux-7.4/boot.env`` and loads
+the kernel, DTB and optional initramfs from that directory. If that
+configuration is absent, U-Boot uses the layout above. The ``Gentoo Linux
+7.2`` entry selects the original layout explicitly. A present but invalid
+configuration fails verification.
+
+The menu boots Linux after 30 seconds. Volume keys move the selection and the
+power key selects it. Holding Volume Down during startup opens the menu without
+a countdown. Fastboot, USB console, shell, board information, reset and poweroff
+are available from the same menu.
 
 ``Reboot to bootloader`` stores the DT's bootloader reboot reason in PMIC
 SDAM and resets into the stock Qualcomm bootloader. It does not change the
